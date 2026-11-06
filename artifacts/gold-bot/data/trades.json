@@ -2697,7 +2697,7 @@
       "stop_distance_atr": 1.0157,
       "stop_widened_to_atr_floor": true,
       "opened_at": 1793957583.1569593,
-      "status": "open",
+      "status": "tp3_hit",
       "invalidation_level": 4081.0,
       "minimum_rr": 1.5,
       "risk_fraction": 0.005,
@@ -2705,10 +2705,29 @@
       "reference_spread": 0.6619999999998072,
       "reference_spread_status": "passed",
       "reference_spread_rr": 2.28,
-      "lifecycle_status": "ACTIVE",
-      "tp1_hit": false,
-      "tp2_hit": false,
-      "tp3_hit": false
+      "lifecycle_status": "TP3 REACHED",
+      "tp1_hit": true,
+      "tp2_hit": true,
+      "tp3_hit": true,
+      "closed_at": 1793971902.1741545,
+      "close_reason": "take_profit",
+      "exit_evidence": {
+        "source": "live_bid_ask",
+        "symbol": "XAU/USD",
+        "timeframe": "M15",
+        "high": 4043.699951,
+        "low": 4043.699951,
+        "spot": 4043.699951,
+        "bid": 4034.646,
+        "ask": 4035.304,
+        "spread": 0.658,
+        "captured_at": 1793971902.1741478
+      },
+      "result_notification_pending": false,
+      "all_tp_hit": true,
+      "completion_label": "ALL TP HIT",
+      "tp_reanalysis_until": 1793972502.1741557,
+      "result_notification_sent_at": 1793971903.0909245
     }
   ]
 }
