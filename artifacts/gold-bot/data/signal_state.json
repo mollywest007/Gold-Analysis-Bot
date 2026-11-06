@@ -102,11 +102,11 @@
       "momentum_shift_message_ids": {},
       "forming_alert_sent": {},
       "forming_alert_last_sent": {
-        "M15": 1793962529.319
+        "M15": 1793964608.470835
       },
       "forming_alert_message_ids": {
         "M15": {
-          "7885575565": 178
+          "7885575565": 235
         }
       },
       "reminded_trade_ids": {
