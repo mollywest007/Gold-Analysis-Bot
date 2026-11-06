@@ -729,6 +729,56 @@ class NotificationPathTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.send_message.await_count, 2)
         self.assertEqual(alerts._momentum_shift_warned["M15"], "SELL")
 
+    async def test_new_momentum_shift_deletes_previous_card_before_sending(self):
+        events = []
+        bot = AsyncMock()
+        message_ids = iter((101, 202))
+
+        async def send_message(**kwargs):
+            message_id = next(message_ids)
+            events.append(("send", message_id))
+            return SimpleNamespace(message_id=message_id)
+
+        async def delete_message(**kwargs):
+            events.append(("delete", kwargs["message_id"]))
+
+        bot.send_message.side_effect = send_message
+        bot.delete_message.side_effect = delete_message
+        state = alerts.AccountAlertState()
+        trade = {"direction": "BUY", "entry": 2350.0, "sl": 2335.0}
+
+        await alerts._send_momentum_shift_warning(
+            bot, {123}, trade, "M15", "SELL", state=state
+        )
+        await alerts._send_momentum_shift_warning(
+            bot, {123}, trade, "M15", "BUY", state=state
+        )
+
+        self.assertEqual(events, [("send", 101), ("delete", 101), ("send", 202)])
+        self.assertEqual(state.momentum_shift_message_ids, {"123": 202})
+
+    async def test_momentum_shift_does_not_send_if_old_card_cannot_be_deleted(self):
+        bot = AsyncMock()
+        bot.delete_message.side_effect = RuntimeError("Telegram delete failed")
+        state = alerts.AccountAlertState(
+            momentum_shift_warned={"M15": "SELL"},
+            momentum_shift_message_ids={"123": 101},
+        )
+
+        await alerts._send_momentum_shift_warning(
+            bot,
+            {123},
+            {"direction": "BUY", "entry": 2350.0, "sl": 2335.0},
+            "M15",
+            "BUY",
+            state=state,
+        )
+
+        bot.delete_message.assert_awaited_once_with(chat_id=123, message_id=101)
+        bot.send_message.assert_not_awaited()
+        self.assertEqual(state.momentum_shift_warned, {"M15": "SELL"})
+        self.assertEqual(state.momentum_shift_message_ids, {"123": 101})
+
     async def test_setup_forming_alert_is_sent_on_live_scan(self):
         from src import market_hours
 

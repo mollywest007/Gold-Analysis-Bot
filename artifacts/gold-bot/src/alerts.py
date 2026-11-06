@@ -285,6 +285,7 @@ SIGNAL_LOCK_MAX_AGE = 12 * 3600  # 12 hours
 # Cleared when the open trade closes so the next shift warns fresh.
 # Structure: { "M15": "SELL", "H1": "BUY", ... }
 _momentum_shift_warned: Dict[str, str] = {}
+_momentum_shift_message_ids: Dict[str, int] = {}
 
 # Confluence alert — fires ONE grouped card when this many TFs agree.
 # Below this threshold each TF fires its own individual card.
@@ -319,6 +320,7 @@ class AccountAlertState:
     tp_reanalysis_until: Dict[str, float] = field(default_factory=dict)
     tp_reanalysis_start_sent: Dict[str, bool] = field(default_factory=dict)
     momentum_shift_warned: Dict[str, str] = field(default_factory=dict)
+    momentum_shift_message_ids: Dict[str, int] = field(default_factory=dict)
     forming_alert_sent: Dict[str, str] = field(default_factory=dict)
     forming_alert_last_sent: Dict[str, float] = field(default_factory=dict)
     forming_alert_message_ids: Dict[str, Dict[str, int]] = field(default_factory=dict)
@@ -345,6 +347,9 @@ def _state_from_record(record: dict) -> AccountAlertState:
             for key, value in (record.get("tp_reanalysis_start_sent") or {}).items()
         },
         momentum_shift_warned=dict(record.get("momentum_shift_warned") or {}),
+        momentum_shift_message_ids=dict(
+            record.get("momentum_shift_message_ids") or {}
+        ),
         forming_alert_sent=dict(record.get("forming_alert_sent") or {}),
         forming_alert_last_sent=dict(record.get("forming_alert_last_sent") or {}),
         forming_alert_message_ids={
@@ -374,6 +379,7 @@ def _state_record(state: AccountAlertState) -> dict:
         "tp_reanalysis_until": state.tp_reanalysis_until,
         "tp_reanalysis_start_sent": state.tp_reanalysis_start_sent,
         "momentum_shift_warned": state.momentum_shift_warned,
+        "momentum_shift_message_ids": state.momentum_shift_message_ids,
         "forming_alert_sent": state.forming_alert_sent,
         "forming_alert_last_sent": state.forming_alert_last_sent,
         "forming_alert_message_ids": state.forming_alert_message_ids,
@@ -1446,6 +1452,9 @@ async def _send_momentum_shift_warning(
     momentum_shift_warned = (
         state.momentum_shift_warned if state else _momentum_shift_warned
     )
+    momentum_shift_message_ids = (
+        state.momentum_shift_message_ids if state else _momentum_shift_message_ids
+    )
     key = lock_key or tf
     if momentum_shift_warned.get(key) == new_direction:
         return
@@ -1467,14 +1476,27 @@ async def _send_momentum_shift_warning(
         f"  the reversal until this trade closes.\n"
         f"{'─' * 36}</pre>"
     )
-    dead, delivered = await _broadcast_text(
-        bot, subs, text, return_result=True
+    # Keep only the latest momentum-shift card per account. Delete the old card
+    # before sending so repeated direction changes cannot fill the chat.
+    previous_messages = dict(momentum_shift_message_ids)
+    momentum_shift_message_ids.clear()
+    undeleted_messages = await _delete_messages(bot, previous_messages)
+    if undeleted_messages:
+        momentum_shift_message_ids.update(undeleted_messages)
+        logger.warning(
+            f"[{tf}] Momentum shift replacement skipped — "
+            "the previous card could not be deleted."
+        )
+        return
+    dead, delivered, message_ids = await _broadcast_text(
+        bot, subs, text, return_result=True, return_messages=True
     )
     if dead:
         subs -= dead
         _remove_dead_subscribers(dead)
     if delivered:
         momentum_shift_warned[key] = new_direction
+        momentum_shift_message_ids.update(message_ids)
         logger.info(
             f"[{tf}] Momentum shift warning sent — open {old_direction} "
             f"vs new {new_direction} bias."
@@ -1520,8 +1542,9 @@ async def _broadcast_text(
     return dead
 
 
-async def _delete_messages(bot, message_ids: Dict[str, int]) -> None:
-    """Delete previously sent setup warnings, ignoring already-missing cards."""
+async def _delete_messages(bot, message_ids: Dict[str, int]) -> Dict[str, int]:
+    """Delete prior alert cards and return any that Telegram would not delete."""
+    undeleted: Dict[str, int] = {}
     for chat_id, message_id in list(message_ids.items()):
         try:
             await bot.delete_message(
@@ -1531,12 +1554,14 @@ async def _delete_messages(bot, message_ids: Dict[str, int]) -> None:
         except Exception as e:
             error = str(e).lower()
             if "not found" not in error and "message to delete" not in error:
+                undeleted[str(chat_id)] = int(message_id)
                 logger.warning(
-                    "Old setup warning could not be deleted for %s/%s: %s",
+                    "Old alert card could not be deleted for %s/%s: %s",
                     chat_id,
                     message_id,
                     e,
                 )
+    return undeleted
 
 
 async def _broadcast_photo(bot, subs: Set[int], img_bytes: bytes, caption: str) -> Set[int]:
