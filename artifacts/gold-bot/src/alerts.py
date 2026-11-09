@@ -2938,6 +2938,10 @@ async def _check_and_alert_once(
 
         sig_list = clean_signals
         if not sig_list:
+            # Momentum-shift warnings may have been sent in pass 1 even though
+            # the active opposite trade prevents an entry in pass 2. Persist
+            # their dedupe lock and Telegram message ID before exiting.
+            _save_signal_state(account_id, state)
             return
 
         claimed_keys = {state_key for _, state_key, _, _, _ in sig_list}

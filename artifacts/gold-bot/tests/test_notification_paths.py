@@ -845,6 +845,7 @@ class NotificationPathTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_confirmed_momentum_shift_is_reached_by_live_scan(self):
         from src import market_hours
+        from src.analysis.modes import MODES
 
         reversal = SimpleNamespace(
             action="SELL",
@@ -868,21 +869,41 @@ class NotificationPathTests(unittest.IsolatedAsyncioTestCase):
             "sl": 2335.0,
         }
         context = SimpleNamespace(application=SimpleNamespace(bot=AsyncMock()))
+        context.application.bot.send_message.return_value = SimpleNamespace(
+            message_id=501
+        )
+        state = alerts.AccountAlertState()
+        saved_records = []
+
+        def save_account_state(account_id, saved_state):
+            saved_records.append(alerts._state_record(saved_state))
 
         with patch.object(alerts, "_sync_mode_state"), \
-             patch.object(alerts, "get_mode_config", return_value=SimpleNamespace(
-                 confluence_min_tfs=3,
-                 alert_min_win_probability=60,
-                 alert_min_grades=("A+", "A"),
-             )), \
-             patch.object(alerts, "get_scan_timeframes", return_value=["M15"]), \
-             patch.object(alerts, "_load", return_value={123}), \
+             patch.object(alerts, "get_user_mode", return_value="scalp"), \
+             patch.object(alerts, "get_user_mode_config", return_value=MODES["scalp"]), \
+             patch.object(
+                 alerts,
+                 "get_monitoring_streams",
+                 return_value=[("SCALP", "M15", "scalp")],
+             ), \
              patch.object(alerts, "_safe_analyze", new=AsyncMock(return_value=reversal)), \
              patch.object(alerts, "get_gold_price", new=AsyncMock(return_value=2350.0)), \
+             patch.object(
+                 alerts,
+                 "get_cached_gold_quote",
+                 return_value={
+                     "price": 2350.0,
+                     "source": "spot",
+                     "symbol": "XAU/USD",
+                     "bid": 2349.9,
+                     "ask": 2350.1,
+                 },
+             ), \
              patch.object(alerts, "fetch_ohlcv", new=AsyncMock(return_value=None)), \
              patch.object(alerts.trade_tracker, "get_active_trades", return_value=[open_trade]), \
              patch.object(alerts.trade_tracker, "get_all_trades", return_value=[open_trade]), \
              patch.object(alerts.trade_tracker, "check_trades", return_value=[]), \
+             patch.object(alerts, "_save_signal_state", side_effect=save_account_state), \
              patch.object(
                  market_hours,
                  "market_status",
@@ -892,13 +913,62 @@ class NotificationPathTests(unittest.IsolatedAsyncioTestCase):
                      "note": "Test session",
                  },
              ):
-            await alerts._check_and_alert_once(context)
+            await alerts._check_and_alert_once(
+                context, account_id=123, state=state
+            )
 
         self.assertEqual(context.application.bot.send_message.await_count, 1)
         text = context.application.bot.send_message.await_args.kwargs["text"]
         self.assertIn("MOMENTUM SHIFT", text)
         self.assertIn("New bias    : SELL confirmed", text)
         self.assertNotIn("XAU/USD  SELL", text.split("MOMENTUM SHIFT", 1)[-1])
+        self.assertEqual(state.momentum_shift_message_ids, {"123": 501})
+        self.assertEqual(saved_records[-1]["momentum_shift_message_ids"], {"123": 501})
+        self.assertEqual(saved_records[-1]["momentum_shift_warned"], {"M15": "SELL"})
+
+        # Scheduled scans reload state from disk. The persisted lock must stop
+        # the same live reversal from sending another card on the next scan.
+        reloaded_state = alerts._state_from_record(saved_records[-1])
+        with patch.object(alerts, "_sync_mode_state"), \
+             patch.object(alerts, "get_user_mode", return_value="scalp"), \
+             patch.object(alerts, "get_user_mode_config", return_value=MODES["scalp"]), \
+             patch.object(
+                 alerts,
+                 "get_monitoring_streams",
+                 return_value=[("SCALP", "M15", "scalp")],
+             ), \
+             patch.object(alerts, "_safe_analyze", new=AsyncMock(return_value=reversal)), \
+             patch.object(alerts, "get_gold_price", new=AsyncMock(return_value=2350.0)), \
+             patch.object(
+                 alerts,
+                 "get_cached_gold_quote",
+                 return_value={
+                     "price": 2350.0,
+                     "source": "spot",
+                     "symbol": "XAU/USD",
+                     "bid": 2349.9,
+                     "ask": 2350.1,
+                 },
+             ), \
+             patch.object(alerts, "fetch_ohlcv", new=AsyncMock(return_value=None)), \
+             patch.object(alerts.trade_tracker, "get_active_trades", return_value=[open_trade]), \
+             patch.object(alerts.trade_tracker, "get_all_trades", return_value=[open_trade]), \
+             patch.object(alerts.trade_tracker, "check_trades", return_value=[]), \
+             patch.object(alerts, "_save_signal_state", side_effect=save_account_state), \
+             patch.object(
+                 market_hours,
+                 "market_status",
+                 return_value={
+                     "is_open": True,
+                     "status_text": "MARKET OPEN",
+                     "note": "Test session",
+                 },
+             ):
+            await alerts._check_and_alert_once(
+                context, account_id=123, state=reloaded_state
+            )
+
+        self.assertEqual(context.application.bot.send_message.await_count, 1)
 
     async def test_entry_alert_delivers_card_even_when_chart_is_unavailable(self):
         bot = AsyncMock()
