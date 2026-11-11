@@ -84,11 +84,17 @@
     "7885575565": {
       "mode": "scalp",
       "timeframe": "M15",
-      "active_signal": {},
+      "active_signal": {
+        "M15": "SELL"
+      },
       "closed_signal": {},
-      "last_fired": {},
+      "last_fired": {
+        "M15": 1794376151.1945724
+      },
       "pending_signal": {},
-      "sl_cooldown_until": {},
+      "sl_cooldown_until": {
+        "M15": 1794360769.658038
+      },
       "tp_cooldown_until": {},
       "tp_reanalysis_until": {},
       "tp_reanalysis_start_sent": {},
@@ -117,6 +123,16 @@
         "a74e4402b27b465da64806f5fdfadcbb": [
           "entry",
           "update_2x"
+        ],
+        "7fc9e78aa9db4a3892dbc37826d3c097": [
+          "entry",
+          "update_2x",
+          "update_6x"
+        ],
+        "e525bc99386b4876a27d847d0cca5013": [
+          "entry",
+          "update_2x",
+          "update_6x"
         ]
       }
     }
