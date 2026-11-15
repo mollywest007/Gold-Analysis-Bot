@@ -1,4 +1,4 @@
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from src.analysis.modes import MODES
 
 
@@ -18,19 +18,40 @@ def alerts_keyboard(is_on: bool) -> InlineKeyboardMarkup:
             InlineKeyboardButton("✅ Turn alerts ON", callback_data="alerts:on"),
             InlineKeyboardButton("🔕 Turn alerts OFF", callback_data="alerts:off"),
         ],
+        [InlineKeyboardButton("⬅️ Main menu", callback_data="menu:home")],
     ])
 
 
-def main_menu_keyboard() -> ReplyKeyboardMarkup:
-    buttons = [
-        ["Recommend", "Analyze"],
-        ["Signal", "Trend"],
-        ["Levels", "Outlook"],
-        ["Active", "News"],
-        ["History", "Mode"],
-        ["🔔 Alerts", "Settings"],
-    ]
-    return ReplyKeyboardMarkup(buttons, resize_keyboard=True, one_time_keyboard=False)
+def main_menu_keyboard() -> InlineKeyboardMarkup:
+    """Compact in-chat dashboard for the gold-analysis features."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📊 Analyze XAU/USD", callback_data="menu:analyze")],
+        [
+            InlineKeyboardButton("🎯 Entry Confirmation", callback_data="menu:confirmation"),
+            InlineKeyboardButton("📡 Live Signal", callback_data="menu:signal"),
+        ],
+        [
+            InlineKeyboardButton("📈 Trend", callback_data="menu:trend"),
+            InlineKeyboardButton("📍 Key Levels", callback_data="menu:levels"),
+        ],
+        [
+            InlineKeyboardButton("🧭 Outlook", callback_data="menu:outlook"),
+            InlineKeyboardButton("✨ Recommend", callback_data="menu:recommend"),
+        ],
+        [
+            InlineKeyboardButton("🔒 Active Trades", callback_data="menu:active"),
+            InlineKeyboardButton("📚 Trade History", callback_data="menu:history"),
+        ],
+        [
+            InlineKeyboardButton("🖼️ AI Chart", callback_data="menu:chart"),
+            InlineKeyboardButton("📰 Gold News", callback_data="menu:news"),
+        ],
+        [
+            InlineKeyboardButton("🔔 Alerts", callback_data="menu:alerts"),
+            InlineKeyboardButton("⚙️ Settings", callback_data="menu:settings"),
+        ],
+        [InlineKeyboardButton("❔ Help", callback_data="menu:help")],
+    ])
 
 
 def settings_keyboard(

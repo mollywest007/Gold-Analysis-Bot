@@ -84,17 +84,15 @@
     "7885575565": {
       "mode": "scalp",
       "timeframe": "M15",
-      "active_signal": {
+      "active_signal": {},
+      "closed_signal": {
         "M15": "SELL"
       },
-      "closed_signal": {},
       "last_fired": {
-        "M15": 1794376151.1945724
+        "M15": 1794553786.434446
       },
       "pending_signal": {},
-      "sl_cooldown_until": {
-        "M15": 1794360769.658038
-      },
+      "sl_cooldown_until": {},
       "tp_cooldown_until": {},
       "tp_reanalysis_until": {},
       "tp_reanalysis_start_sent": {},
@@ -103,8 +101,14 @@
         "7885575565": 328
       },
       "forming_alert_sent": {},
-      "forming_alert_last_sent": {},
-      "forming_alert_message_ids": {},
+      "forming_alert_last_sent": {
+        "M15": 1794509537.83593
+      },
+      "forming_alert_message_ids": {
+        "M15": {
+          "7885575565": 518
+        }
+      },
       "reminded_trade_ids": {
         "531abfc6ad0f4c1d9e0aef5971dba23e": [
           "entry",
@@ -130,6 +134,15 @@
           "update_6x"
         ],
         "e525bc99386b4876a27d847d0cca5013": [
+          "entry",
+          "update_2x",
+          "update_6x"
+        ],
+        "92837af8056e47c9add6a98470d48d19": [
+          "entry",
+          "update_2x"
+        ],
+        "87adb3339d534b4d86b41654bdd2d233": [
           "entry",
           "update_2x",
           "update_6x"

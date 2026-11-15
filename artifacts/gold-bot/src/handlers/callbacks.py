@@ -7,7 +7,7 @@ from src.analysis import analyze
 from src.market_hours import market_closed_message, market_status
 from src.utils.formatting import (
     analysis_card, signal_card, trend_card, levels_card,
-    outlook_card, recommend_card, multi_timeframe_card,
+    outlook_card, recommend_card, multi_timeframe_card, welcome_text, help_text,
 )
 from src.utils.keyboards import (
     alerts_keyboard, settings_keyboard, main_menu_keyboard, refresh_keyboard,
@@ -150,6 +150,78 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     data = query.data or ""
     chat_id = update.effective_chat.id
 
+    # ── Main dashboard navigation ─────────────────────────────────────────────
+    if data.startswith("menu:"):
+        action = data.split(":", 1)[1]
+        if action == "home":
+            await query.answer()
+            from_user = getattr(query, "from_user", None)
+            name = getattr(from_user, "first_name", None) or "Trader"
+            try:
+                await query.edit_message_text(
+                    welcome_text(name),
+                    parse_mode="HTML",
+                    reply_markup=main_menu_keyboard(),
+                )
+            except Exception as exc:
+                if "message is not modified" not in str(exc).lower():
+                    raise
+            return
+
+        if action == "help":
+            await query.answer()
+            await query.edit_message_text(
+                help_text(),
+                parse_mode="HTML",
+                reply_markup=main_menu_keyboard(),
+            )
+            return
+
+        if action == "alerts":
+            await query.answer()
+            is_on = is_registered(chat_id)
+            state_text = "ON" if is_on else "OFF"
+            await query.edit_message_text(
+                f"<b>Automatic alerts: {state_text}</b>\n\n"
+                "Choose whether to receive automatic gold-analysis alerts. "
+                "Replies to your commands remain available when alerts are off.",
+                parse_mode="HTML",
+                reply_markup=alerts_keyboard(is_on),
+            )
+            return
+
+        if action == "settings":
+            await query.answer()
+            cfg = get_user_mode_config(chat_id)
+            combined = get_combined_timeframes(chat_id) if cfg.name == COMBINED_MODE else None
+            await query.edit_message_text(
+                _settings_text(chat_id, cfg),
+                parse_mode="HTML",
+                reply_markup=settings_keyboard(
+                    _get_tf(context, chat_id),
+                    cfg.name,
+                    combined_timeframes=combined,
+                ),
+            )
+            return
+
+        command = {
+            "analyze": "analyze",
+            "confirmation": "analyze",
+            "signal": "signal",
+            "trend": "trend",
+            "levels": "levels",
+            "outlook": "outlook",
+            "recommend": "recommend",
+        }.get(action)
+        if command:
+            data = f"{command}:{_get_tf(context, chat_id)}"
+        elif action in {"active", "history", "news", "chart"}:
+            data = f"refresh:{action}:all"
+        else:
+            await query.answer("That menu option isn’t available.", show_alert=True)
+            return
+
     # ── Explicit automatic-alert controls ──────────────────────────────────────
     if data in ("alerts:on", "alerts:off", "alerts:status"):
         chat_id = update.effective_chat.id
@@ -269,7 +341,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if data in ("back:main", "settings:back"):
         await query.answer()
         await _prepare_callback_panel(context, chat_id, "settings", query.message)
-        from telegram import InlineKeyboardMarkup
         tf  = _get_tf(context, chat_id)
         ms  = market_status()
         mkt_status = "OPEN" if ms["is_open"] else "CLOSED"
@@ -277,11 +348,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             f"Market: <b>{mkt_status}</b> — {ms['note']}\n\n"
             f"Mode: <b>{get_user_mode_config(chat_id).label}</b>\n"
             f"Timeframe: <b>{tf}</b>\n\n"
-            "Select an option from the menu below to continue."
+            "Choose an action from the dashboard."
         )
         try:
             await query.edit_message_text(
-                text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup([])
+                text, parse_mode="HTML", reply_markup=main_menu_keyboard()
             )
         except Exception:
             pass   # message may be identical — Telegram rejects no-op edits
