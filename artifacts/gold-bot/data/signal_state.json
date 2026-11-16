@@ -89,10 +89,12 @@
         "M15": "SELL"
       },
       "last_fired": {
-        "M15": 1794553786.434446
+        "M15": 1794826774.2372448
       },
       "pending_signal": {},
-      "sl_cooldown_until": {},
+      "sl_cooldown_until": {
+        "M15": 1794828574.237248
+      },
       "tp_cooldown_until": {},
       "tp_reanalysis_until": {},
       "tp_reanalysis_start_sent": {},
@@ -143,6 +145,11 @@
           "update_2x"
         ],
         "87adb3339d534b4d86b41654bdd2d233": [
+          "entry",
+          "update_2x",
+          "update_6x"
+        ],
+        "0c178bcc35b6418282a79202abafdef1": [
           "entry",
           "update_2x",
           "update_6x"
