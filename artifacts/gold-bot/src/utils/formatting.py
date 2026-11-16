@@ -5352,16 +5352,15 @@ def restart_summary_card(open_trades: list, recent_trades: list, stats: dict) ->
 def welcome_text(name: str) -> str:
     ms = market_status()
     if ms["is_open"]:
-        mkt = f"🟢 <b>Market OPEN</b> — {ms['note']}"
+        mkt = f"Market is OPEN — {ms['note']}. Live signals are available."
     else:
-        mkt = f"🔴 <b>Market CLOSED</b> — {ms['note']}"
+        mkt = f"Market is CLOSED — {ms['note']}."
     return (
-        f"Welcome, {name} 👋\n\n"
-        "<b>🟡 XAU/USD GOLD DESK</b>\n"
-        "Live market analysis · Structured trade plans\n\n"
+        f"Welcome, {name}.\n\n"
+        "<b>XAU/USD Gold Analysis Bot</b>\n\n"
+        "Institutional-grade market analysis and structured trade plans.\n"
         f"{mkt}\n\n"
-        "Choose an action below. The bot only signals after its entry "
-        "conditions are confirmed."
+        "Select an option from the menu below."
     )
 
 

@@ -1,6 +1,6 @@
 import logging
 import time
-from telegram import Update, ReplyKeyboardRemove
+from telegram import Update
 from telegram.ext import ContextTypes, CommandHandler, Application
 
 from src.analysis import get_analysis
@@ -133,12 +133,6 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = update.effective_chat.id
     await _begin_panel(context, chat_id, "start")
     register_user(chat_id)
-    # Remove the persistent reply keyboard used by older bot versions before
-    # showing the new inline dashboard.
-    await update.message.reply_text(
-        "Dashboard menu updated. Use the buttons below.",
-        reply_markup=ReplyKeyboardRemove(),
-    )
     message = await update.message.reply_text(
         welcome_text(name),
         parse_mode="HTML",
