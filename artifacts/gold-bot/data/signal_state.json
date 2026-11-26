@@ -88,7 +88,9 @@
       "closed_signal": {},
       "last_fired": {},
       "pending_signal": {},
-      "sl_cooldown_until": {},
+      "sl_cooldown_until": {
+        "M15": 1795635605.5052211
+      },
       "tp_cooldown_until": {},
       "tp_reanalysis_until": {},
       "tp_reanalysis_start_sent": {},
@@ -97,8 +99,14 @@
         "7885575565": 328
       },
       "forming_alert_sent": {},
-      "forming_alert_last_sent": {},
-      "forming_alert_message_ids": {},
+      "forming_alert_last_sent": {
+        "M15": 1795631615.673329
+      },
+      "forming_alert_message_ids": {
+        "M15": {
+          "7885575565": 761
+        }
+      },
       "reminded_trade_ids": {
         "531abfc6ad0f4c1d9e0aef5971dba23e": [
           "entry",
