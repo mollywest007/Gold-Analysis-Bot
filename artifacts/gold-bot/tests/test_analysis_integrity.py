@@ -1007,6 +1007,115 @@ class AnalysisIntegrityTests(unittest.TestCase):
         self.assertNotIn("Awaiting confirmation", card)
         self.assertNotIn("Engine note", card)
 
+    def test_analysis_card_explains_stale_candles_and_labels_spot_as_reference(self):
+        analysis = MarketAnalysis(
+            price=3569.15,
+            timeframe="M15",
+            bias="Unclear",
+            trend="Transitioning / unclear",
+            strength="Unclear",
+            momentum="Unavailable — required candles are stale or missing",
+            confidence=0,
+            entry=0.0,
+            stop_loss=0.0,
+            tp1=0.0,
+            tp2=0.0,
+            rr_ratio=0.0,
+            action="WAIT",
+            wait_reason="Context M30 data stale; Setup M15 data stale.",
+            resistance1=0.0,
+            resistance2=0.0,
+            support1=0.0,
+            support2=0.0,
+            breakout=False,
+            reversal=False,
+            liquidity_zone="Not detected",
+            price_source="spot",
+            data_quality="PARTIAL_OR_UNVERIFIED",
+            market_structure="UNAVAILABLE",
+            market_condition="UNAVAILABLE",
+            institutional_report={
+                "analysis_engine": "weighted_multi_timeframe",
+                "data_quality": "PARTIAL_OR_UNVERIFIED",
+                "required_data_valid": False,
+                "timeframe_reports": {
+                    "context": {
+                        "timeframe": "M30",
+                        "data_status": "stale",
+                        "direction": "WAIT",
+                    },
+                    "setup": {
+                        "timeframe": "M15",
+                        "data_status": "stale",
+                        "direction": "WAIT",
+                    },
+                },
+            },
+        )
+
+        card = formatting._simple_analysis_card(analysis)
+        compact = " ".join(card.split())
+        self.assertIn("Spot reference: 3,569.15", compact)
+        self.assertIn("not usable for analysis", compact.lower())
+        self.assertIn("M30 context candles stale", compact)
+        self.assertIn("M15 setup candles stale", compact)
+        self.assertIn("No entry until fresh candles arrive", compact)
+        self.assertIn("Momentum : Unavailable", compact)
+        self.assertIn("Not assessed — required candles stale", compact)
+
+    def test_analysis_card_explains_stale_candles_and_labels_spot_as_reference(self):
+        analysis = MarketAnalysis(
+            price=3569.15,
+            timeframe="M15",
+            bias="Unclear",
+            trend="Transitioning / unclear",
+            strength="Unclear",
+            momentum="Unavailable — required candles are stale or missing",
+            confidence=0,
+            entry=0.0,
+            stop_loss=0.0,
+            tp1=0.0,
+            tp2=0.0,
+            rr_ratio=0.0,
+            action="WAIT",
+            wait_reason="Context M30 data stale; Setup M15 data stale.",
+            resistance1=0.0,
+            resistance2=0.0,
+            support1=0.0,
+            support2=0.0,
+            breakout=False,
+            reversal=False,
+            liquidity_zone="Not detected",
+            price_source="spot",
+            data_quality="PARTIAL_OR_UNVERIFIED",
+            institutional_report={
+                "analysis_engine": "weighted_multi_timeframe",
+                "data_quality": "PARTIAL_OR_UNVERIFIED",
+                "required_data_valid": False,
+                "timeframe_reports": {
+                    "context": {
+                        "timeframe": "M30",
+                        "data_status": "stale",
+                        "direction": "WAIT",
+                    },
+                    "setup": {
+                        "timeframe": "M15",
+                        "data_status": "stale",
+                        "direction": "WAIT",
+                    },
+                },
+            },
+        )
+
+        card = formatting._simple_analysis_card(analysis)
+        compact = " ".join(card.split())
+        self.assertIn("Spot reference: 3,569.15", compact)
+        self.assertIn("not usable for analysis", compact.lower())
+        self.assertIn("M30 context candles stale", compact)
+        self.assertIn("M15 setup candles stale", compact)
+        self.assertIn("No entry until fresh candles arrive", compact)
+        self.assertIn("Momentum : Unavailable", compact)
+
     def test_analysis_card_uses_selected_timeframe_only(self):
         analysis = MarketAnalysis(
             price=4350.0,

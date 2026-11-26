@@ -29,7 +29,11 @@ def _snapshot_report(
     latest_timestamp: float | None,
 ) -> dict:
     if structure is None:
-        return {"available": False, "direction": "WAIT"}
+        return {
+            "available": False,
+            "direction": "WAIT",
+            "latest_completed_candle": latest_timestamp,
+        }
     return {
         "available": True,
         "direction": structure.direction,
@@ -475,11 +479,15 @@ def analyze_weighted_market(
         "refinement": refinement_indicators,
     }
 
-    price = (
-        float(setup_data.price or setup_data.closes[-1])
-        if setup_data is not None and setup_data.closes
-        else 0.0
-    )
+    raw_setup_data = raw_data.get(config.setup_timeframe)
+    if setup_data is not None and setup_data.closes:
+        price = float(setup_data.price or setup_data.closes[-1])
+    elif _data_is_spot_normalized(raw_setup_data):
+        # Keep a validated spot quote visible for reference when its candles
+        # are stale. It is never enough to calculate an entry by itself.
+        price = float(getattr(raw_setup_data, "price", 0.0) or 0.0)
+    else:
+        price = 0.0
     atr_value = (
         float(setup_indicators.atr14)
         if setup_indicators and setup_indicators.atr14 is not None
@@ -489,6 +497,10 @@ def analyze_weighted_market(
         float(setup_data.timestamps[-1])
         if setup_data is not None and setup_data.timestamps
         else None
+    )
+    reported_setup_ts = (
+        latest_setup_ts
+        or role_status["setup"].latest_completed_timestamp
     )
     regime_snapshot = classify_regime(
         setup_structure or StructureSnapshot(
@@ -852,7 +864,7 @@ def analyze_weighted_market(
             setup_structure.label if setup_structure else "Setup structure unavailable."
         ),
         "timeframe_reports": timeframe_reports,
-        "latest_candle_timestamp": latest_setup_ts or 0.0,
+        "latest_candle_timestamp": reported_setup_ts or 0.0,
         "data_quality": data_quality,
         "is_simulated": data_is_simulated,
         "required_data_valid": required_data_valid,

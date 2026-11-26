@@ -335,6 +335,41 @@ class MarketDataValidationTests(unittest.TestCase):
         self.assertEqual(result["data_quality"], "SIMULATED")
         self.assertFalse(result["required_data_valid"])
 
+    def test_stale_required_candles_keep_spot_reference_but_no_indicators_or_signal(self):
+        config = resolve_analysis_config(MODES["scalp"], "M15")
+        candle_time = 1_700_000_000.0
+        now = candle_time + 12 * 60 * 60
+        data = {
+            "M30": _candles("M30", count=80, now=candle_time),
+            "M15": _candles("M15", count=80, now=candle_time),
+            "M3": _candles("M3", count=80, now=candle_time),
+        }
+
+        result = analyze_weighted_market(
+            config=config,
+            raw_data=data,
+            spread=0.1,
+            now=now,
+        )
+
+        self.assertEqual(result["action"], "WAIT")
+        self.assertFalse(result["required_data_valid"])
+        self.assertAlmostEqual(result["price"], data["M15"].price, places=2)
+        self.assertIsNone(result["timeframe_reports"]["setup"].get("ema20"))
+        self.assertEqual(
+            result["timeframe_reports"]["setup"]["data_status"], "stale"
+        )
+        self.assertGreater(result["latest_candle_timestamp"], 0)
+        analysis = engine._weighted_result_to_analysis(
+            result, MODES["scalp"], data
+        )
+        self.assertEqual(analysis.action, "WAIT")
+        self.assertAlmostEqual(analysis.price, data["M15"].price, places=2)
+        self.assertEqual(analysis.indicators, [])
+        self.assertFalse(
+            analysis.institutional_report["required_data_valid"]
+        )
+
     def test_missing_timestamps_fail_closed(self):
         data = _candles("M15", count=50)
         data.timestamps = []

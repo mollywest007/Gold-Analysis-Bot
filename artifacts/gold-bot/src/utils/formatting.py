@@ -69,7 +69,8 @@ def _uses_rule_based_strategy(a: MarketAnalysis) -> bool:
 
 def _struct_label(s: str) -> str:
     return {"HH_HL": "HH / HL  (Bullish)", "LH_LL": "LH / LL  (Bearish)",
-            "TRANSITION": "Structure Breaking", "RANGING": "Ranging"}.get(s, s)
+            "TRANSITION": "Structure Breaking", "RANGING": "Ranging",
+            "UNAVAILABLE": "Not assessed"}.get(s, s)
 
 
 def _choch_label(s: str) -> str:
@@ -1859,6 +1860,9 @@ def _analysis_waiting_text(
  ) -> str:
      if action in ("BUY", "SELL"):
          return "No blocker — entry conditions are met."
+     if report.get("required_data_valid") is False:
+         status = _analysis_data_status_text(report)
+         return status.replace("Analysis paused — ", "", 1)
 
      summary = report.get("decision_summary", {}) or {}
      blockers = (
@@ -2040,6 +2044,37 @@ def _entry_confirmation_level_rows(a: MarketAnalysis) -> list[tuple[str, str]]:
         ("Signal", f"{direction} confirmed" if confirmed else
          f"{direction} only after {candle} confirmation + all entry checks"),
     ]
+
+
+def _analysis_data_status_text(report: dict) -> str:
+    """Explain why the weighted engine withheld analysis when required bars fail."""
+    if report.get("required_data_valid") is not False:
+        return ""
+
+    timeframe_reports = report.get("timeframe_reports", {}) or {}
+    blocked = []
+    for role in ("context", "setup"):
+        details = timeframe_reports.get(role, {}) or {}
+        status = str(details.get("data_status", "") or "").lower()
+        if not status or status == "ready":
+            continue
+        timeframe = str(details.get("timeframe", role.upper()))
+        status_label = {
+            "timestamps_unavailable": "missing timestamps",
+            "insufficient": "insufficient",
+        }.get(status, status)
+        blocked.append(f"{timeframe} {role} candles {status_label}")
+
+    if blocked:
+        return (
+            "Analysis paused — "
+            + "; ".join(blocked)
+            + ". No entry until fresh candles arrive."
+        )
+    return (
+        "Analysis paused — required real, completed candles are unavailable. "
+        "No entry signal will be generated until they return."
+    )
 
 
 def _legacy_entry_confirmation_level_rows(a: MarketAnalysis) -> list[tuple[str, str]]:
@@ -2226,6 +2261,8 @@ def _simple_analysis_card(a: MarketAnalysis, alert_label: str = "") -> str:
         mode_label = "Scalping"
 
     timeframe = str(getattr(a, "timeframe", "") or "Not available")
+    required_data_valid = report.get("required_data_valid")
+    data_status_text = _analysis_data_status_text(report)
     data_quality = (
         "SIMULATED"
         if getattr(a, "is_simulated", False)
@@ -2245,6 +2282,8 @@ def _simple_analysis_card(a: MarketAnalysis, alert_label: str = "") -> str:
         if direction in ("BUY", "SELL")
         else "No directional setup formed"
     )
+    if report.get("required_data_valid") is False:
+        setup_label = "Not assessed — required candles stale"
     entry_status = {
         "BUY": "🟢 BUY",
         "SELL": "🔴 SELL",
@@ -2270,7 +2309,7 @@ def _simple_analysis_card(a: MarketAnalysis, alert_label: str = "") -> str:
         try:
             candle_as_of = datetime.fromtimestamp(
                 latest_candle_timestamp, tz=timezone.utc
-            ).strftime("%H:%M:%S UTC")
+            ).strftime("%Y-%m-%d %H:%M UTC")
         except (OverflowError, OSError, ValueError):
             pass
 
@@ -2385,7 +2424,14 @@ def _simple_analysis_card(a: MarketAnalysis, alert_label: str = "") -> str:
     add_row("Symbol", "XAU/USD")
     add_row("Mode", mode_label)
     add_row("Timeframe", timeframe)
-    add_row("Price", fmt_price(price) if price > 0 else "Not available")
+    if (
+        required_data_valid is False
+        and price > 0
+        and getattr(a, "price_source", "") == "spot"
+    ):
+        add_row("Spot reference", f"{fmt_price(price)} · not used for entries")
+    else:
+        add_row("Price", fmt_price(price) if price > 0 else "Not available")
     add_row("Candle", candle_as_of)
 
     start_section("WHAT TO DO")
@@ -2403,7 +2449,11 @@ def _simple_analysis_card(a: MarketAnalysis, alert_label: str = "") -> str:
         "REAL_OHLCV": "Real market candles",
         "SIMULATED": "Simulated candles",
     }.get(data_quality.upper(), data_quality.replace("_", " ").title())
+    if required_data_valid is False:
+        data_label = "Not usable for analysis"
     add_row("Data", data_label)
+    if data_status_text:
+        add_row("Analysis status", data_status_text)
     if timeframe_roles:
         add_row("Timeframes", " · ".join(timeframe_roles))
     add_row("Price action", price_action)

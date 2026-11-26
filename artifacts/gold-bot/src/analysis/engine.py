@@ -2907,6 +2907,9 @@ def _weighted_result_to_analysis(result: dict, mode_cfg, raw_data: dict) -> Mark
     ]
     data = raw_data.get(timeframe)
     data_quality = result.get("data_quality", "UNKNOWN")
+    required_data_valid = bool(
+        result.get("required_data_valid", data_quality == "REAL_OHLCV")
+    )
     context_dir = role_reports.get("context", {}).get("direction", "WAIT")
     setup_dir = setup_report.get("direction", "WAIT")
     refinement_dir = role_reports.get("refinement", {}).get("direction", "WAIT")
@@ -2927,17 +2930,21 @@ def _weighted_result_to_analysis(result: dict, mode_cfg, raw_data: dict) -> Mark
         else "; ".join(result.get("rejection_reasons", []))
         or "No qualifying setup."
     )
-    indicator_rows = [
-        Indicator("EMA20", float(result.get("ema20") or 0.0), "CONTEXT", 0.0),
-        Indicator("EMA50", float(result.get("ema50") or 0.0), "CONTEXT", 0.0),
-        Indicator("RSI14", float(result.get("rsi14") or 0.0), "CONTEXT", 0.0),
-        Indicator(
-            "MACD histogram",
-            float(result.get("macd_histogram") or 0.0),
-            "CONTEXT",
-            0.0,
-        ),
-    ]
+    indicator_rows = (
+        [
+            Indicator("EMA20", float(result.get("ema20") or 0.0), "CONTEXT", 0.0),
+            Indicator("EMA50", float(result.get("ema50") or 0.0), "CONTEXT", 0.0),
+            Indicator("RSI14", float(result.get("rsi14") or 0.0), "CONTEXT", 0.0),
+            Indicator(
+                "MACD histogram",
+                float(result.get("macd_histogram") or 0.0),
+                "CONTEXT",
+                0.0,
+            ),
+        ]
+        if required_data_valid
+        else []
+    )
     timeframe_directions = {
         role: role_reports.get(role, {}).get("direction", "WAIT")
         for role in ("context", "setup", "refinement")
@@ -2945,6 +2952,8 @@ def _weighted_result_to_analysis(result: dict, mode_cfg, raw_data: dict) -> Mark
     institutional_report = {
         "analysis_engine": "weighted_multi_timeframe",
         "data_quality": data_quality,
+        "required_data_valid": required_data_valid,
+        "timeframe_reports": role_reports,
         "direction": direction,
         "score_breakdown": breakdown,
         "target_rrs": result.get("target_rrs", {}),
@@ -3057,12 +3066,18 @@ def _weighted_result_to_analysis(result: dict, mode_cfg, raw_data: dict) -> Mark
         "TRANSITIONING_OR_UNCLEAR": "Transitioning / unclear",
     }.get(result.get("regime"), "Unclear")
     direction_label = direction if direction in ("BUY", "SELL") else "NEUTRAL"
-    structure_label = setup_report.get("market_structure", "TRANSITION")
+    structure_label = (
+        setup_report.get("market_structure", "TRANSITION")
+        if required_data_valid
+        else "UNAVAILABLE"
+    )
     if structure_label == "RANGE":
         structure_label = "RANGING"
     rsi = float(result.get("rsi14") or 0.0)
     momentum = (
-        "Bullish" if rsi >= 52
+        "Unavailable — required candles are stale or missing"
+        if not required_data_valid
+        else "Bullish" if rsi >= 52
         else "Bearish" if 0 < rsi <= 48
         else "Neutral"
     )
@@ -3100,7 +3115,7 @@ def _weighted_result_to_analysis(result: dict, mode_cfg, raw_data: dict) -> Mark
             value > 0 for value in breakdown.get("SELL", {}).values()
         ),
         verdict_reason=wait_reason,
-        session=result.get("session", ""),
+        session=result.get("session", "") if required_data_valid else "",
         htf_bias=(
             "Bullish" if context_dir == "BUY"
             else "Bearish" if context_dir == "SELL"
@@ -3129,7 +3144,8 @@ def _weighted_result_to_analysis(result: dict, mode_cfg, raw_data: dict) -> Mark
         ema20=float(result.get("ema20") or 0.0),
         ema50=float(result.get("ema50") or 0.0),
         market_condition=(
-            "BULLISH" if result.get("regime") == "BULLISH_TREND"
+            "UNAVAILABLE" if not required_data_valid
+            else "BULLISH" if result.get("regime") == "BULLISH_TREND"
             else "BEARISH" if result.get("regime") == "BEARISH_TREND"
             else "RANGING" if result.get("regime") == "RANGE_BOUND"
             else "VOLATILE" if result.get("regime") == "HIGH_VOLATILITY"
@@ -3144,7 +3160,11 @@ def _weighted_result_to_analysis(result: dict, mode_cfg, raw_data: dict) -> Mark
         price_action_setup=result.get("setup_type", ""),
         setup_status=status,
         current_confirmation=wait_reason,
-        key_zone=result.get("setup_reason", ""),
+        key_zone=(
+            result.get("setup_reason", "")
+            if required_data_valid
+            else "Unavailable — required candles are stale or missing."
+        ),
         latest_candle_timestamp=float(
             result.get("latest_candle_timestamp", 0.0) or 0.0
         ),
