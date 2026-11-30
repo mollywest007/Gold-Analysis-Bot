@@ -20,3 +20,9 @@ For live XAU/USD, Swissquote is the sole executable spot reference and the user 
 **Why:** The user selected Swissquote because it matched their MT5 quote, then chose the free Twelve Data plan to replace delayed Yahoo candles without authorizing a paid plan.
 
 **How to apply:** Keep entry and exit quote checks on Swissquote; use only Twelve Data's verified XAU/USD series for live candles. Keep its API key in Replit Secrets, never logs. Preserve the provider quota, candle-age, symbol, and quote-agreement guards; Yahoo may remain only for explicitly labeled historical replay.
+
+Keep the shared minute-candle refresh at 128 seconds for continuous free-tier operation. Faster 30- or 60-second refreshes require a time-bounded, quota-aware schedule; do not reduce the interval all day just to make candles fresher.
+
+**Why:** A continuous 60-second request cadence alone would exceed the Basic daily request allowance, and the user chose the existing 128-second cadence to protect free credits.
+
+**How to apply:** Preserve the 128-second interval unless the user authorizes a faster window with a daily budget and safe fallback. Keep the 5-second scanner independent and continue failing closed on stale candles.
