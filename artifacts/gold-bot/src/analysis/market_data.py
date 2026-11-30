@@ -73,12 +73,14 @@ OHLCV_TTL_BY_TIMEFRAME: Dict[str, int] = {
 # move invisible while the heavier analysis scan is still running.
 PRICE_TTL  = 5        # seconds
 MAX_SOURCE_SPREAD = 75.0
+MAX_SPOT_SOURCE_DISAGREEMENT = 5.0
 MAX_FUTURES_SPOT_DEVIATION = 100.0
 
 _ohlcv_cache: Dict[str, Tuple["OHLCVData", float]] = {}
 _price_cache: Tuple[float, float] = (0.0, 0.0)   # (price, timestamp)
 _price_bbo_cache: Tuple[float, float, float] = (0.0, 0.0, 0.0)  # bid, ask, timestamp
 _price_source_cache = "unavailable"
+_spot_source_conflicted = False
 _cache_lock = asyncio.Lock()
 
 
@@ -274,6 +276,54 @@ def _first_valid_spot(
     return values[0]
 
 
+def _select_swissquote_spot(
+    swissquote_result,
+    goldapi_result,
+    reference: float = 0.0,
+) -> tuple[Optional[float], str]:
+    """Select Swissquote as the executable spot source and cross-check it.
+
+    GoldAPI is only a consistency check. If the feeds disagree beyond the
+    tolerance, return Swissquote for display and existing-position monitoring,
+    but attach a reason so candle analysis can block new entries.
+    """
+    swissquote = (
+        float(swissquote_result)
+        if isinstance(swissquote_result, (int, float))
+        and not isinstance(swissquote_result, bool)
+        and 500 < float(swissquote_result) < 25000
+        else None
+    )
+    goldapi = (
+        float(goldapi_result)
+        if isinstance(goldapi_result, (int, float))
+        and not isinstance(goldapi_result, bool)
+        and 500 < float(goldapi_result) < 25000
+        else None
+    )
+
+    if swissquote is None:
+        return None, "Swissquote spot quote unavailable"
+    if (
+        goldapi is not None
+        and abs(swissquote - goldapi) > MAX_SPOT_SOURCE_DISAGREEMENT
+    ):
+        return (
+            swissquote,
+            "spot providers disagree by "
+            f"${abs(swissquote - goldapi):.2f} "
+            f"(limit ${MAX_SPOT_SOURCE_DISAGREEMENT:.2f})",
+        )
+    if reference > 0 and abs(swissquote - reference) > MAX_FUTURES_SPOT_DEVIATION:
+        return None, "Swissquote spot quote is inconsistent with the recent reference"
+    return swissquote, ""
+
+
+def spot_source_conflicted() -> bool:
+    """Whether the latest live spot cross-check blocks new entries."""
+    return _spot_source_conflicted
+
+
 async def _fetch_yf_last_close(session: aiohttp.ClientSession) -> Optional[float]:
     try:
         url = f"{YF_CHART}?interval=1m&range=1d"
@@ -293,6 +343,7 @@ async def _fetch_yf_last_close(session: aiohttp.ClientSession) -> Optional[float
 async def get_gold_price(force_refresh: bool = False) -> float:
     """Return XAU/USD spot, optionally bypassing the short-lived quote cache."""
     global _price_cache, _price_bbo_cache, _price_source_cache
+    global _spot_source_conflicted
     async with _cache_lock:
         cached_price, cached_ts = _price_cache
         if (
@@ -303,35 +354,45 @@ async def get_gold_price(force_refresh: bool = False) -> float:
             return cached_price
 
     # Do not reuse an old executable quote when the matching spot snapshot is
-    # being refreshed; a failed BBO fetch safely falls back to validated spot.
+    # being refreshed.
     _price_bbo_cache = (0.0, 0.0, 0.0)
     async with aiohttp.ClientSession() as session:
-        # Race the two spot sources, fall back to futures
-        tasks = [_fetch_goldapi(session), _fetch_swissquote(session)]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        selected = _first_valid_spot(
-            results,
+        # Swissquote is the executable XAU/USD reference. GoldAPI is only a
+        # cross-check; never silently substitute it or GC=F for spot.
+        swissquote_result, goldapi_result = await asyncio.gather(
+            _fetch_swissquote(session),
+            _fetch_goldapi(session),
+            return_exceptions=True,
+        )
+        selected, rejection = _select_swissquote_spot(
+            swissquote_result,
+            goldapi_result,
             reference=cached_price if cached_price > 0 else 0.0,
         )
         if selected is not None:
             async with _cache_lock:
                 _price_cache = (selected, time.time())
                 _price_source_cache = "spot"
-            logger.info(f"Spot price (validated): {selected:.2f}")
+                _spot_source_conflicted = rejection.startswith(
+                    "spot providers disagree"
+                )
+            if rejection:
+                logger.warning(
+                    "Using Swissquote spot %.2f for live price/exit monitoring; "
+                    "new entries are blocked: %s",
+                    selected,
+                    rejection,
+                )
+            else:
+                logger.info(f"Spot price (validated): {selected:.2f}")
             return selected
 
-        # Both spot sources failed or disagreed materially — use futures.
-        # Never return one of the rejected spot values here.
-        price = await _fetch_yf_last_close(session)
-        if price:
-            async with _cache_lock:
-                _price_cache = (price, time.time())
-                _price_source_cache = "yf_futures"
-            return price
-
-    _price_source_cache = "unavailable"
-    logger.error("All price sources failed")
+    async with _cache_lock:
+        _price_cache = (0.0, 0.0)
+        _price_bbo_cache = (0.0, 0.0, 0.0)
+        _price_source_cache = "unavailable"
+        _spot_source_conflicted = False
+    logger.warning("Spot price unavailable; failing closed: %s", rejection)
     return 0.0
 
 
@@ -377,6 +438,7 @@ async def _fetch_ohlcv_raw(
     data_range: str = None,
     include_live_spot: bool = True,
 ) -> Optional["OHLCVData"]:
+    global _spot_source_conflicted
     params       = TF_PARAMS.get(timeframe, TF_PARAMS["H1"])
     aggregate_h4 = timeframe == "H4"
     aggregate_m3 = timeframe == "M3"
@@ -396,8 +458,8 @@ async def _fetch_ohlcv_raw(
                         timeout=aiohttp.ClientTimeout(total=12),
                     ),
                     asyncio.gather(
-                        _fetch_goldapi(session),
                         _fetch_swissquote(session),
+                        _fetch_goldapi(session),
                         return_exceptions=True,
                     ),
                 )
@@ -410,7 +472,23 @@ async def _fetch_ohlcv_raw(
                     timeout=aiohttp.ClientTimeout(total=20),
                 )
                 spot_results = []
-            spot_price = _first_valid_spot(spot_results)
+            if include_live_spot:
+                spot_price, spot_rejection = _select_swissquote_spot(
+                    spot_results[0] if spot_results else None,
+                    spot_results[1] if len(spot_results) > 1 else None,
+                )
+                _spot_source_conflicted = bool(
+                    spot_price is not None
+                    and spot_rejection.startswith("spot providers disagree")
+                )
+            else:
+                spot_price, spot_rejection = None, ""
+            if spot_rejection:
+                logger.warning(
+                    "[%s] Spot cross-check warning; entries will be suppressed: %s",
+                    timeframe,
+                    spot_rejection,
+                )
 
             async with ohlcv_resp as resp:
                 if resp.status != 200:
@@ -460,9 +538,9 @@ async def _fetch_ohlcv_raw(
             )
             spot_price = None
 
-        # Normalize futures OHLCV to spot prices by subtracting the signed
-        # basis. If the basis is unusually large, retain its futures identity
-        # and prevent it from producing an actionable XAU/USD trade plan.
+        # Normalize futures OHLCV to the Swissquote spot price by subtracting
+        # the signed basis. If the independent spot cross-check disagrees,
+        # retain the normalized chart for context but mark it non-actionable.
         basis = futures_last - spot_price if spot_price and spot_price > 0 else None
         candle_source = "yf_futures"
         if basis is not None and abs(basis) < 60:
@@ -471,7 +549,10 @@ async def _fetch_ohlcv_raw(
             highs   = [round(h - basis, 2) for h in highs]
             lows    = [round(l - basis, 2) for l in lows]
             closes  = [round(c - basis, 2) for c in closes]
-            candle_source = "spot_normalized_futures"
+            candle_source = (
+                "spot_conflict" if _spot_source_conflicted
+                else "spot_normalized_futures"
+            )
             logger.info(
                 f"[{timeframe}] Basis-adjusted {basis:+.2f} "
                 f"(futures {futures_last:.2f} → spot {spot_price:.2f})"

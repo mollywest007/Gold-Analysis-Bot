@@ -16,6 +16,7 @@ from src.analysis.market_data import (
     get_cached_gold_quote,
     get_gold_price,
     invalidate_cache,
+    spot_source_conflicted,
 )
 from src.analysis.modes import MODES, resolve_momentum_pullback_profile
 from src.mode_manager import get_mode_config
@@ -2689,6 +2690,13 @@ async def _check_and_alert_once(
 
         price_source = getattr(a, "price_source", "unknown")
         candle_source = getattr(a, "candle_source", "unknown")
+        if spot_source_conflicted():
+            logger.warning(
+                "[%s] Signal suppressed — spot providers disagree; "
+                "Swissquote remains available for open-trade exit monitoring.",
+                tf,
+            )
+            continue
         if (
             price_source != "spot"
             or candle_source != "spot_normalized_futures"
