@@ -10,6 +10,46 @@ from src import alerts
 
 
 class FastExitMonitorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pending_lifecycle_notice_retries_without_a_live_quote(self):
+        bot = AsyncMock()
+        context = SimpleNamespace(application=SimpleNamespace(bot=bot))
+        pending = {
+            "id": "pending-entry-notice",
+            "direction": "BUY",
+            "timeframe": "M15",
+            "status": "open",
+            "lifecycle_notification_pending": True,
+            "lifecycle_notification_event": "ENTRY",
+        }
+
+        with patch.object(alerts, "_load", return_value={123}), \
+             patch.object(
+                 alerts.trade_tracker,
+                 "get_pending_lifecycle_notifications",
+                 return_value=[pending],
+             ), \
+             patch.object(
+                 alerts,
+                 "_send_lifecycle_notification",
+                 new=AsyncMock(return_value=True),
+             ) as send_lifecycle, \
+             patch.object(
+                 alerts,
+                 "get_gold_price",
+                 new=AsyncMock(return_value=0.0),
+             ) as get_price, \
+             patch.object(
+                 __import__("src.market_hours", fromlist=["market_status"]),
+                 "market_status",
+                 return_value={"is_open": True},
+             ):
+            await alerts.check_open_trades_fast(context)
+
+        send_lifecycle.assert_awaited_once_with(
+            bot, {123}, pending, "ENTRY", 123
+        )
+        get_price.assert_awaited_once_with(force_refresh=True)
+
     async def test_fast_monitor_checks_open_trade_from_fresh_quote(self):
         context = SimpleNamespace(application=SimpleNamespace(bot=AsyncMock()))
         trade = {
@@ -28,6 +68,11 @@ class FastExitMonitorTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with patch.object(alerts, "_load", return_value={123}), \
+             patch.object(
+                 alerts.trade_tracker,
+                 "get_pending_lifecycle_notifications",
+                 return_value=[],
+             ), \
              patch.object(alerts, "_load_account_state", return_value=alerts.AccountAlertState()), \
              patch.object(alerts.trade_tracker, "get_active_trades", return_value=[trade]), \
              patch.object(

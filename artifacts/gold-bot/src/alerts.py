@@ -58,6 +58,7 @@ _last_analysis_scan_at: Dict[tuple[int | None, str, str], float] = {}
 # cannot race the full alert scan while both update the JSON trade store.
 _trade_exit_lock = asyncio.Lock()
 _fast_exit_lock = asyncio.Lock()
+_lifecycle_notification_lock = asyncio.Lock()
 # Early-entry watch state is separate from confirmed trade locks.  A
 # provisional alert must never claim a timeframe or create an active trade.
 _forming_alert_sent: Dict[str, str] = {}
@@ -1650,13 +1651,20 @@ async def _send_result_image(
                 f"TP1 {tp1:,.2f} was hit — protection moved to entry; "
                 f"the original SL was {sl:,.2f}"
             )
-    else:
+    elif event == "TP1":
         result  = "WIN_TP1"
         tp3_val = trade.get("tp3")
         watching = f"  |  Watching for TP2 → TP3 @ {tp3_val:,.2f}" if tp3_val else "  |  Watching for TP2"
         caption = (f"{alert_prefix}✅ TP1 HIT  |  XAU/USD  |  {timeframe}\n"
                    f"{direction}  Entry: {entry:,.2f}  TP1: {tp1:,.2f}\n"
                    f"Price reached TP1: +{abs(entry - exit_price):,.2f} pts from entry{watching}")
+    else:
+        logger.warning(
+            "[%s] Unsupported result event %r; no result card sent.",
+            timeframe,
+            event,
+        )
+        return False
 
     caption += (
         "\nMarket price-level event only; no broker order or fill is "
@@ -1707,13 +1715,23 @@ _RESULT_EVENT_STATUS = {
     "TP1_FINAL": "tp1_final_hit",
     "TP3": "tp3_hit",
 }
+_PARTIAL_RESULT_EVENT_STATUS = {
+    "TP1": "tp1_hit",
+    "TP2": "tp2_hit",
+}
 
 
 def _is_verified_terminal_result(trade: dict, event: str) -> bool:
     """Require persisted closure evidence before sending a result card."""
+    partial_status = _PARTIAL_RESULT_EVENT_STATUS.get(event)
+    if partial_status:
+        return (
+            trade.get("status") == partial_status
+            and bool(trade.get(f"{event.lower()}_hit"))
+        )
     expected_status = _RESULT_EVENT_STATUS.get(event)
     if not expected_status:
-        return True
+        return False
     if (
         trade_tracker.is_active_trade(trade)
         or trade.get("status") != expected_status
@@ -1829,6 +1847,149 @@ async def _send_verified_result_event(
         else:
             trade_tracker.mark_result_notification_sent(trade_id, account_id)
     return delivered
+
+
+_LIFECYCLE_EVENTS = {"ENTRY", "INVALIDATED"}
+
+
+async def _send_lifecycle_notification(
+    bot,
+    subs: Set[int],
+    trade: dict,
+    event: str,
+    account_id: int | None = None,
+) -> bool:
+    """Send pending-entry lifecycle updates without treating them as TP results."""
+    if event not in _LIFECYCLE_EVENTS:
+        return False
+
+    trade_id = str(trade.get("id") or "")
+    async with _lifecycle_notification_lock:
+        persisted = (
+            trade_tracker.get_trade_by_id(trade_id, account_id)
+            if account_id is not None
+            else trade_tracker.get_trade_by_id(trade_id)
+        )
+        if (
+            not persisted
+            or not persisted.get("lifecycle_notification_pending")
+            or persisted.get("lifecycle_notification_event") != event
+        ):
+            return False
+
+        direction = str(persisted.get("direction") or "UNKNOWN")
+        timeframe = str(persisted.get("timeframe") or "unknown")
+        entry = _safe_float(persisted.get("entry"))
+
+        if event == "ENTRY":
+            touched_price = _safe_float(persisted.get("entry_touch_quote"))
+            if touched_price <= 0:
+                logger.warning(
+                    "[%s] Entry lifecycle alert skipped — persisted touch price is missing.",
+                    timeframe,
+                )
+                return False
+            text = (
+                f"<pre>ENTRY LEVEL TOUCHED | XAU/USD | {timeframe}\n"
+                f"{direction} | Planned entry: {entry:,.2f}\n"
+                f"Observed quote: {touched_price:,.2f}\n"
+                "Broker fill: NOT CONFIRMED.\n"
+                "This is a tracked price-level event, not an order.</pre>"
+            )
+        else:
+            evidence = persisted.get("invalidation_evidence") or {}
+            quote = _safe_float(evidence.get("quote"))
+            level = _safe_float(evidence.get("invalidation_level"))
+            if persisted.get("close_reason") == "entry_touch_failed_rr_validation":
+                reason = "Entry touch failed the minimum risk/reward check."
+                realized_rr = _safe_float(evidence.get("realized_rr"))
+                minimum_rr = _safe_float(evidence.get("minimum_rr"))
+                rr_line = (
+                    f"Risk/reward: {realized_rr:.2f}R "
+                    f"(minimum {minimum_rr:.2f}R)\n"
+                    if minimum_rr > 0
+                    else ""
+                )
+            else:
+                reason = "Price crossed invalidation before entry confirmation."
+                rr_line = ""
+            evidence_lines = (
+                f"Observed quote: {quote:,.2f}\n" if quote > 0 else ""
+            ) + (
+                f"Invalidation: {level:,.2f}\n" if level > 0 else ""
+            )
+            text = (
+                f"<pre>PENDING ENTRY INVALIDATED | XAU/USD | {timeframe}\n"
+                f"{direction} | Planned entry: {entry:,.2f}\n"
+                f"{evidence_lines}{rr_line}{reason}\n"
+                "No broker order or fill was created.</pre>"
+            )
+
+        dead, delivered = await _broadcast_text(
+            bot, subs, text, return_result=True
+        )
+        if dead:
+            subs -= dead
+            _remove_dead_subscribers(dead)
+        if delivered:
+            if account_id is None:
+                trade_tracker.mark_lifecycle_notification_sent(trade_id, event)
+            else:
+                trade_tracker.mark_lifecycle_notification_sent(
+                    trade_id, event, account_id
+                )
+            logger.info(
+                "[%s] %s lifecycle notification delivered.",
+                timeframe,
+                event,
+            )
+        else:
+            logger.warning(
+                "[%s] %s lifecycle notification not delivered; leaving it pending.",
+                timeframe,
+                event,
+            )
+        return delivered
+
+
+def _suppress_expired_lifecycle_notifications(
+    account_id: int | str | None = None,
+) -> None:
+    """Clear legacy expiry flags; expiry notices are intentionally silent."""
+    for trade in trade_tracker.get_pending_lifecycle_notifications(account_id):
+        if trade.get("lifecycle_notification_event") == "EXPIRED":
+            trade_tracker.suppress_lifecycle_notification(
+                str(trade.get("id") or ""),
+                "EXPIRED",
+                "Expired plans release their signal lock without a Telegram alert.",
+                account_id,
+            )
+
+
+async def _retry_pending_lifecycle_notifications(
+    bot,
+    subs: Set[int],
+    account_id: int | None = None,
+    exclude_ids: set[str] | None = None,
+) -> None:
+    """Retry only explicitly supported lifecycle events, preserving failed sends."""
+    _suppress_expired_lifecycle_notifications(account_id)
+    excluded = exclude_ids or set()
+    for trade in trade_tracker.get_pending_lifecycle_notifications(account_id):
+        event = str(trade.get("lifecycle_notification_event") or "")
+        trade_id = str(trade.get("id") or "")
+        if not trade_id or trade_id in excluded:
+            continue
+        if event in _LIFECYCLE_EVENTS:
+            await _send_lifecycle_notification(
+                bot, subs, trade, event, account_id
+            )
+        else:
+            logger.warning(
+                "[%s] Unsupported pending lifecycle event %r remains unconsumed.",
+                trade.get("timeframe", "?"),
+                event,
+            )
 
 
 async def _send_sl_cooldown_notification(
@@ -2314,6 +2475,10 @@ async def _check_and_alert_once(
     bot      = context.application.bot
     now_ts   = time.time()
 
+    # Resolve legacy expiry flags even when the market is closed. Expiry is
+    # intentionally silent, so it must not stay in a retry queue forever.
+    _suppress_expired_lifecycle_notifications(account_id)
+
     # Market transitions are broadcast once by check_and_alert() so every
     # subscribed account receives the same market-wide notice. The no-account
     # helper is retained for legacy maintenance/test callers and must not emit
@@ -2328,6 +2493,10 @@ async def _check_and_alert_once(
     if not subs:
         logger.info("Alert scan: no subscribers.")
         return
+
+    # Lifecycle notices are price-independent once the tracker has persisted
+    # the transition. Retry them before starting another analysis cycle.
+    await _retry_pending_lifecycle_notifications(bot, subs, account_id)
 
     all_account_trades = (
         trade_tracker.get_all_trades(account_id)
@@ -2528,6 +2697,12 @@ async def _check_and_alert_once(
                     # Silently release the lock — no message sent for expired trades.
                     # Without this, the timeframe stays locked after expiry and the
                     # next genuine entry signal is permanently suppressed.
+                    trade_tracker.suppress_lifecycle_notification(
+                        event_trade_id,
+                        "EXPIRED",
+                        "Expired plans release their signal lock without a Telegram alert.",
+                        account_id,
+                    )
                     logger.info(f"[{closed_tf}] Trade expired — signal lock released.")
                     if closed_tf:
                         closed_key = _trade_state_key(
@@ -2539,9 +2714,19 @@ async def _check_and_alert_once(
                         )
                         tfs_closed_this_cycle.add(closed_key)
                     continue
-                await _send_verified_result_event(
-                    bot, subs, ev["trade"], ev["event"], ev["exit_price"], account_id
-                )
+                if ev["event"] in _LIFECYCLE_EVENTS:
+                    await _send_lifecycle_notification(
+                        bot, subs, ev["trade"], ev["event"], account_id
+                    )
+                else:
+                    await _send_verified_result_event(
+                        bot,
+                        subs,
+                        ev["trade"],
+                        ev["event"],
+                        ev["exit_price"],
+                        account_id,
+                    )
                 # TP1 is a partial milestone, not a closed trade. Keep the
                 # timeframe locked while TP2/TP3 is still being tracked.
                 # Only terminal events release the entry lock.
@@ -3146,10 +3331,21 @@ async def check_open_trades_fast(context: ContextTypes.DEFAULT_TYPE) -> None:
         if not subscribers:
             return
 
+        bot = context.application.bot
+        for account_id in sorted(subscribers):
+            _suppress_expired_lifecycle_notifications(account_id)
+
         from src.market_hours import market_status
 
         if not market_status()["is_open"]:
             return
+
+        # These messages describe already-recorded state transitions; they do
+        # not depend on a fresh quote, so network outages do not block retries.
+        for account_id in sorted(subscribers):
+            await _retry_pending_lifecycle_notifications(
+                bot, {account_id}, account_id
+            )
 
         try:
             # The scheduled exit check must not reuse a quote cached during the
@@ -3165,7 +3361,6 @@ async def check_open_trades_fast(context: ContextTypes.DEFAULT_TYPE) -> None:
             return
         exit_quote = get_cached_gold_quote(current_price)
 
-        bot = context.application.bot
         for account_id in sorted(subscribers):
             state = _load_account_state(account_id)
             active_trades = trade_tracker.get_active_trades(account_id)
@@ -3192,19 +3387,35 @@ async def check_open_trades_fast(context: ContextTypes.DEFAULT_TYPE) -> None:
                     event_ids.add(trade_id)
                 if event.get("event") == "EXPIRED":
                     state_key = _trade_state_key(trade, combined=combined)
+                    trade_tracker.suppress_lifecycle_notification(
+                        trade_id,
+                        "EXPIRED",
+                        "Expired plans release their signal lock without a Telegram alert.",
+                        account_id,
+                    )
                     clear_signal_lock(
                         state_key, state=state, account_id=account_id
                     )
                     continue
 
-                await _send_verified_result_event(
-                    bot,
-                    subs,
-                    trade,
-                    event.get("event", ""),
-                    event.get("exit_price", current_price),
-                    account_id,
-                )
+                event_name = event.get("event", "")
+                if event_name in _LIFECYCLE_EVENTS:
+                    await _send_lifecycle_notification(
+                        bot,
+                        subs,
+                        trade,
+                        event_name,
+                        account_id,
+                    )
+                else:
+                    await _send_verified_result_event(
+                        bot,
+                        subs,
+                        trade,
+                        event_name,
+                        event.get("exit_price", current_price),
+                        account_id,
+                    )
 
                 if not trade_tracker.is_active_trade(trade):
                     event_name = event.get("event", "")

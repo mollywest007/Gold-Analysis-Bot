@@ -361,9 +361,10 @@ class TradeLifecycleTests(unittest.TestCase):
                 100, account_id=7788, symbol="XAU/USD", price_source="spot"
             )
         self.assertEqual(events[0]["event"], "EXPIRED")
-        self.assertEqual(
-            trade_tracker.get_all_trades(7788)[0]["lifecycle_status"], "EXPIRED"
-        )
+        expired_trade = trade_tracker.get_all_trades(7788)[0]
+        self.assertEqual(expired_trade["lifecycle_status"], "EXPIRED")
+        self.assertFalse(expired_trade["lifecycle_notification_pending"])
+        self.assertTrue(expired_trade["lifecycle_notification_suppressed_at"])
 
         with patch.object(
             trade_tracker,
@@ -383,6 +384,39 @@ class TradeLifecycleTests(unittest.TestCase):
                     account_id=9999,
                 )
             )
+
+    def test_legacy_expired_lifecycle_notice_can_be_suppressed(self):
+        self.assertTrue(
+            trade_tracker.open_trade(
+                "BUY", 100, 90, 120, 130, "M15", 75, 2,
+                account_id=7788,
+            )
+        )
+        trades = trade_tracker.get_all_trades(7788)
+        trades[0].update(
+            status="expired",
+            lifecycle_status="EXPIRED",
+            lifecycle_notification_event="EXPIRED",
+            lifecycle_notification_pending=True,
+        )
+        with open(self.tmp.name, "w", encoding="utf-8") as handle:
+            json.dump({"trades": trades}, handle)
+
+        self.assertTrue(
+            trade_tracker.suppress_lifecycle_notification(
+                trades[0]["id"],
+                "EXPIRED",
+                "Expired plan does not send a Telegram notice.",
+                7788,
+            )
+        )
+        stored = trade_tracker.get_all_trades(7788)[0]
+        self.assertFalse(stored["lifecycle_notification_pending"])
+        self.assertTrue(stored["lifecycle_notification_suppressed_at"])
+        self.assertEqual(
+            stored["lifecycle_notification_suppression_reason"],
+            "Expired plan does not send a Telegram notice.",
+        )
 
     def test_account_aggregate_risk_cap_applies_before_another_setup_is_saved(self):
         policy = replace(

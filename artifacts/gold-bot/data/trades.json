@@ -2001,7 +2001,9 @@
       "tp2_hit": false,
       "tp3_hit": false,
       "lifecycle_notification_event": "EXPIRED",
-      "lifecycle_notification_pending": true
+      "lifecycle_notification_pending": false,
+      "lifecycle_notification_suppressed_at": 1796031245.7682488,
+      "lifecycle_notification_suppression_reason": "Expired plans release their signal lock without a Telegram alert."
     },
     {
       "id": "6d5ea11fddb84bc4985d08c02e439563",
@@ -2324,7 +2326,9 @@
       "tp2_hit": false,
       "tp3_hit": false,
       "lifecycle_notification_event": "EXPIRED",
-      "lifecycle_notification_pending": true
+      "lifecycle_notification_pending": false,
+      "lifecycle_notification_suppressed_at": 1796031245.7605822,
+      "lifecycle_notification_suppression_reason": "Expired plans release their signal lock without a Telegram alert."
     },
     {
       "id": "d986ed59d5aa4021b40f043f37e995c7",
@@ -2823,7 +2827,9 @@
       "tp2_hit": false,
       "tp3_hit": false,
       "lifecycle_notification_event": "EXPIRED",
-      "lifecycle_notification_pending": true
+      "lifecycle_notification_pending": false,
+      "lifecycle_notification_suppressed_at": 1796031245.7516913,
+      "lifecycle_notification_suppression_reason": "Expired plans release their signal lock without a Telegram alert."
     },
     {
       "id": "7ef82dbb9c0e41238efa5a8bd8f15f2f",
@@ -2974,7 +2980,9 @@
       "tp2_hit": false,
       "tp3_hit": false,
       "lifecycle_notification_event": "EXPIRED",
-      "lifecycle_notification_pending": true
+      "lifecycle_notification_pending": false,
+      "lifecycle_notification_suppressed_at": 1796031245.7434103,
+      "lifecycle_notification_suppression_reason": "Expired plans release their signal lock without a Telegram alert."
     },
     {
       "id": "5379b3a877d84d9ea247a75ea6feae0d",
@@ -3237,7 +3245,9 @@
       "tp2_hit": false,
       "tp3_hit": false,
       "lifecycle_notification_event": "EXPIRED",
-      "lifecycle_notification_pending": true
+      "lifecycle_notification_pending": false,
+      "lifecycle_notification_suppressed_at": 1796031245.73343,
+      "lifecycle_notification_suppression_reason": "Expired plans release their signal lock without a Telegram alert."
     },
     {
       "id": "0c178bcc35b6418282a79202abafdef1",
@@ -3722,7 +3732,9 @@
       "tp2_hit": false,
       "tp3_hit": false,
       "lifecycle_notification_event": "EXPIRED",
-      "lifecycle_notification_pending": true
+      "lifecycle_notification_pending": false,
+      "lifecycle_notification_suppressed_at": 1796031245.7246192,
+      "lifecycle_notification_suppression_reason": "Expired plans release their signal lock without a Telegram alert."
     },
     {
       "id": "b1276b75523c45f9b27c79556214b5a1",

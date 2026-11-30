@@ -26,8 +26,15 @@ class NotificationPathTests(unittest.IsolatedAsyncioTestCase):
         self.forming_patch.start()
         self.shift_patch = patch.object(alerts, "_momentum_shift_warned", {})
         self.shift_patch.start()
+        self.lifecycle_pending_patch = patch.object(
+            alerts.trade_tracker,
+            "get_pending_lifecycle_notifications",
+            return_value=[],
+        )
+        self.lifecycle_pending_patch.start()
 
     def tearDown(self):
+        self.lifecycle_pending_patch.stop()
         self.shift_patch.stop()
         self.forming_patch.stop()
         self.data_patch.stop()
@@ -645,6 +652,118 @@ class NotificationPathTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(delivered)
         bot.send_photo.assert_not_awaited()
         bot.send_message.assert_not_awaited()
+
+    async def test_entry_and_invalidation_events_are_rejected_as_result_cards(self):
+        bot = AsyncMock()
+        for event, status in (("ENTRY", "open"), ("INVALIDATED", "invalidated")):
+            trade = {
+                "id": f"lifecycle-{event.lower()}",
+                "direction": "BUY",
+                "entry": 100.0,
+                "sl": 90.0,
+                "tp1": 110.0,
+                "tp2": 120.0,
+                "timeframe": "M15",
+                "status": status,
+            }
+            with patch.object(
+                alerts.trade_tracker,
+                "get_trade_by_id",
+                return_value=trade,
+            ), patch.object(
+                alerts,
+                "_send_result_image",
+                new=AsyncMock(),
+            ) as send_result:
+                delivered = await alerts._send_verified_result_event(
+                    bot, {123}, trade, event, 100.0, 123
+                )
+
+            self.assertFalse(delivered)
+            send_result.assert_not_awaited()
+
+        bot.send_message.assert_not_awaited()
+        bot.send_photo.assert_not_awaited()
+
+    async def test_entry_lifecycle_notice_is_not_a_tp_result(self):
+        bot = AsyncMock()
+        trade = {
+            "id": "entry-lifecycle",
+            "account_id": 123,
+            "direction": "BUY",
+            "entry": 100.0,
+            "entry_touch_quote": 99.9,
+            "entry_level_touched_at": 1000.0,
+            "timeframe": "M15",
+            "status": "open",
+            "lifecycle_notification_pending": True,
+            "lifecycle_notification_event": "ENTRY",
+        }
+
+        with patch.object(
+            alerts.trade_tracker,
+            "get_trade_by_id",
+            return_value=trade,
+        ), patch.object(
+            alerts,
+            "_broadcast_text",
+            new=AsyncMock(return_value=(set(), True)),
+        ) as broadcast, patch.object(
+            alerts.trade_tracker,
+            "mark_lifecycle_notification_sent",
+            return_value=True,
+        ) as mark_sent:
+            delivered = await alerts._send_lifecycle_notification(
+                bot, {123}, trade, "ENTRY", 123
+            )
+
+        self.assertTrue(delivered)
+        text = broadcast.await_args.args[2]
+        self.assertIn("ENTRY LEVEL TOUCHED", text)
+        self.assertIn("Broker fill: NOT CONFIRMED", text)
+        self.assertNotIn("TP1 HIT", text)
+        mark_sent.assert_called_once_with("entry-lifecycle", "ENTRY", 123)
+
+    async def test_invalidation_lifecycle_notice_stays_pending_when_delivery_fails(self):
+        bot = AsyncMock()
+        trade = {
+            "id": "invalidated-lifecycle",
+            "direction": "SELL",
+            "entry": 100.0,
+            "timeframe": "M15",
+            "status": "invalidated",
+            "close_reason": "pre_entry_invalidation",
+            "invalidation_evidence": {
+                "quote": 101.2,
+                "invalidation_level": 101.0,
+            },
+            "lifecycle_notification_pending": True,
+            "lifecycle_notification_event": "INVALIDATED",
+        }
+
+        with patch.object(
+            alerts.trade_tracker,
+            "get_trade_by_id",
+            return_value=trade,
+        ), patch.object(
+            alerts,
+            "_broadcast_text",
+            new=AsyncMock(return_value=(set(), False)),
+        ) as broadcast, patch.object(
+            alerts.trade_tracker,
+            "mark_lifecycle_notification_sent",
+        ) as mark_sent:
+            delivered = await alerts._send_lifecycle_notification(
+                bot, {123}, trade, "INVALIDATED", 123
+            )
+
+        self.assertFalse(delivered)
+        text = broadcast.await_args.args[2]
+        self.assertIn("PENDING ENTRY INVALIDATED", text)
+        self.assertIn("Observed quote: 101.20", text)
+        self.assertIn("Invalidation: 101.00", text)
+        self.assertNotIn("TP1 HIT", text)
+        mark_sent.assert_not_called()
 
     def _analysis(self):
         return SimpleNamespace(

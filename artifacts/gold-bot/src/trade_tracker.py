@@ -610,7 +610,13 @@ def check_trades(current_price: float, recent_high: float = None,
             t["status"] = "expired"
             t["lifecycle_status"] = "EXPIRED"
             t["lifecycle_notification_event"] = "EXPIRED"
-            t["lifecycle_notification_pending"] = True
+            # Expiry is intentionally silent. Do not leave a notification
+            # pending for an event that has no user-facing message.
+            t["lifecycle_notification_pending"] = False
+            t["lifecycle_notification_suppressed_at"] = time.time()
+            t["lifecycle_notification_suppression_reason"] = (
+                "expired plans release their signal lock without a Telegram alert"
+            )
             changed = True
             logger.info(f"Trade {t['id']} expired after {age/3600:.1f}h")
             # Return an EXPIRED event so alerts.py can release the signal lock
@@ -741,6 +747,14 @@ def check_trades(current_price: float, recent_high: float = None,
                 t["close_reason"] = "entry_touch_failed_rr_validation"
                 t["lifecycle_notification_event"] = "INVALIDATED"
                 t["lifecycle_notification_pending"] = True
+                t["invalidation_evidence"] = {
+                    "source": "live_bid_ask" if bid is not None and ask is not None else "live_spot",
+                    "quote": entry_quote,
+                    "invalidation_level": invalidation,
+                    "realized_rr": realized_rr,
+                    "minimum_rr": required_rr,
+                    "captured_at": time.time(),
+                }
                 changed = True
                 events.append({
                     "trade": t,
@@ -1157,6 +1171,32 @@ def mark_lifecycle_notification_sent(
         ):
             trade["lifecycle_notification_pending"] = False
             trade["lifecycle_notification_sent_at"] = time.time()
+            _save(trades)
+            return True
+    return False
+
+
+def suppress_lifecycle_notification(
+    trade_id: str,
+    event: str,
+    reason: str,
+    account_id: int | str | None = None,
+) -> bool:
+    """Resolve a deliberately silent lifecycle event without claiming delivery."""
+    if event != "EXPIRED":
+        return False
+    account_key = _account_key(account_id)
+    trades = _load()
+    for trade in trades:
+        if (
+            str(trade.get("id") or "") == str(trade_id or "")
+            and trade.get("lifecycle_notification_pending")
+            and trade.get("lifecycle_notification_event") == event
+            and _belongs_to_account(trade, account_key)
+        ):
+            trade["lifecycle_notification_pending"] = False
+            trade["lifecycle_notification_suppressed_at"] = time.time()
+            trade["lifecycle_notification_suppression_reason"] = str(reason)
             _save(trades)
             return True
     return False
