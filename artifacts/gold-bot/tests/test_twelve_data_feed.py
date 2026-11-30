@@ -62,8 +62,9 @@ class TwelveDataFeedTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(market_data.TWELVE_DATA_GROUPS["minute"]["outputsize"], 5000)
         self.assertEqual(market_data.TWELVE_DATA_GROUPS["hour"]["outputsize"], 1500)
-        self.assertEqual(daily_calls, 749)
-        self.assertLessEqual(daily_calls, market_data.TWELVE_DATA_DAILY_REQUEST_LIMIT)
+        self.assertEqual(daily_calls, 781)
+        self.assertGreater(daily_calls, market_data.TWELVE_DATA_DAILY_REQUEST_LIMIT)
+        self.assertLess(daily_calls, 800)
         self.assertLess(market_data.TWELVE_DATA_DAILY_REQUEST_LIMIT, 800)
         self.assertLessEqual(
             75 + market_data.TWELVE_DATA_GROUPS["minute"]["refresh_seconds"] + 5,

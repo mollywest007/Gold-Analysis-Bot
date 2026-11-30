@@ -56,7 +56,7 @@ TWELVE_DATA_GROUPS: Dict[str, Dict] = {
     "hour": {
         "interval": "1h",
         "outputsize": 1500,
-        "refresh_seconds": 30 * 60,
+        "refresh_seconds": 18 * 60,
         "bar_seconds": 60 * 60,
     },
     "day": {
