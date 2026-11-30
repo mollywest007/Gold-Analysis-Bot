@@ -16,6 +16,7 @@ from src.analysis.market_data import (
     get_cached_gold_quote,
     get_gold_price,
     invalidate_cache,
+    is_verified_spot_candle_source,
 )
 from src.analysis.modes import MODES, resolve_momentum_pullback_profile
 from src.mode_manager import get_mode_config
@@ -1042,10 +1043,12 @@ def _post_entry_tf_extremes(
         return None
     if getattr(data, "is_simulated", False):
         return None
-    if getattr(data, "candle_source", "unknown") != "spot_normalized_futures":
+    if not is_verified_spot_candle_source(
+        getattr(data, "candle_source", "unknown")
+    ):
         logger.warning(
-            "[%s] Ignoring candle extremes without a verified spot-normalized "
-            "XAU/USD candle source.",
+            "[%s] Ignoring candle extremes without a verified XAU/USD spot "
+            "candle source.",
             timeframe,
         )
         return (current_price, current_price)
@@ -1141,8 +1144,9 @@ def _entry_price_is_currently_valid(
         price_source != "spot"
         or symbol != "XAU/USD"
         or getattr(analysis, "price_source", "spot") != "spot"
-        or getattr(analysis, "candle_source", "spot_normalized_futures")
-        != "spot_normalized_futures"
+        or not is_verified_spot_candle_source(
+            getattr(analysis, "candle_source", "unknown")
+        )
         or price <= 0
         or entry <= 0
         or stop <= 0
@@ -2876,11 +2880,11 @@ async def _check_and_alert_once(
         candle_source = getattr(a, "candle_source", "unknown")
         if (
             price_source != "spot"
-            or candle_source != "spot_normalized_futures"
+            or not is_verified_spot_candle_source(candle_source)
         ):
             logger.warning(
-                "[%s] Signal suppressed — XAU/USD spot quote and normalized "
-                "gold candles are required (price=%s candles=%s).",
+                "[%s] Signal suppressed — XAU/USD spot quote and verified "
+                "spot candles are required (price=%s candles=%s).",
                 tf,
                 price_source,
                 candle_source,

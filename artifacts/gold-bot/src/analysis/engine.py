@@ -23,7 +23,8 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from typing import List, Tuple, Optional
 
 from .market_data import (
-    fetch_ohlcv, get_cached_gold_quote, OHLCVData,
+    fetch_ohlcv, get_cached_gold_quote, is_verified_spot_candle_source,
+    OHLCVData,
 )
 from .institutional import (
     as_dict as institutional_as_dict,
@@ -2526,7 +2527,7 @@ def _analyze_simple_data(
     setup = decision["setup"]
     spot_context_usable = (
         data.price_source == "spot"
-        and data.candle_source == "spot_normalized_futures"
+        and is_verified_spot_candle_source(data.candle_source)
     )
     setup_status = (
         "WAIT"

@@ -186,8 +186,9 @@ async def cmd_recommend(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         if getattr(a, "is_simulated", False):
             await msg.edit_text(
                 "⚠️ <b>DATA UNAVAILABLE</b>\n"
-                "Market data could not be fetched (Yahoo Finance is unreachable). "
-                "Analysis is based on simulated prices and is <b>not reliable</b>.\n\n"
+                "Verified Swissquote spot or Twelve Data XAU/USD candles are "
+                "unavailable. Analysis is based on simulated prices and is "
+                "<b>not reliable</b>.\n\n"
                 "Please try again in a few minutes.",
                 parse_mode="HTML",
             )

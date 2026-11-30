@@ -1,6 +1,8 @@
 import asyncio
+import json
 import logging
 import math
+import os
 import random
 import time
 from datetime import datetime, timezone
@@ -19,10 +21,10 @@ HEADERS = {
     "Accept":     "application/json, text/plain, */*",
 }
 
+# Yahoo intervals/ranges are retained only for historical replay.
 TF_PARAMS: Dict[str, Dict] = {
     "M1":  {"interval": "1m",  "range": "7d"},
-    # Yahoo does not provide a dependable native 3-minute interval. M3 is
-    # built from 1-minute candles below so Scalp Mode can still use it.
+    # Historical M3 replay is built from 1-minute Yahoo candles.
     "M3":  {"interval": "1m",  "range": "7d", "aggregate": 3},
     "M5":  {"interval": "5m",  "range": "2d"},
     "M15": {"interval": "15m", "range": "5d"},
@@ -33,6 +35,67 @@ TF_PARAMS: Dict[str, Dict] = {
     "W1":  {"interval": "1wk", "range": "5y"},
     "MN1": {"interval": "1mo", "range": "10y"},
 }
+
+# Live signal candles come directly from Twelve Data's XAU/USD spot series.
+# One shared intraday 1-minute request feeds all Scalp/Intraday intervals;
+# slower groups keep the Basic plan's daily request budget available for
+# higher-timeframe modes. Yahoo remains isolated to historical replay below.
+TWELVE_DATA_URL = "https://api.twelvedata.com/time_series"
+TWELVE_DATA_CANDLE_SOURCE = "twelve_data_spot"
+VERIFIED_SPOT_CANDLE_SOURCES = frozenset({
+    "spot_normalized_futures",  # historical/test compatibility only
+    TWELVE_DATA_CANDLE_SOURCE,
+})
+TWELVE_DATA_GROUPS: Dict[str, Dict] = {
+    "minute": {
+        "interval": "1min",
+        "outputsize": 3000,
+        "refresh_seconds": 150,
+        "bar_seconds": 60,
+    },
+    "hour": {
+        "interval": "1h",
+        "outputsize": 500,
+        "refresh_seconds": 15 * 60,
+        "bar_seconds": 60 * 60,
+    },
+    "day": {
+        "interval": "1day",
+        "outputsize": 365,
+        "refresh_seconds": 60 * 60,
+        "bar_seconds": 24 * 60 * 60,
+    },
+    "week": {
+        "interval": "1week",
+        "outputsize": 260,
+        "refresh_seconds": 24 * 60 * 60,
+        "bar_seconds": 7 * 24 * 60 * 60,
+    },
+    "month": {
+        "interval": "1month",
+        "outputsize": 120,
+        "refresh_seconds": 24 * 60 * 60,
+        "bar_seconds": 31 * 24 * 60 * 60,
+    },
+}
+TWELVE_DATA_TF_PARAMS: Dict[str, Dict] = {
+    "M1":  {"group": "minute", "step": 1},
+    "M3":  {"group": "minute", "step": 3},
+    "M5":  {"group": "minute", "step": 5},
+    "M15": {"group": "minute", "step": 15},
+    "M30": {"group": "minute", "step": 30},
+    "H1":  {"group": "minute", "step": 60},
+    "H4":  {"group": "hour", "step": 4},
+    "D1":  {"group": "day", "step": 1},
+    "W1":  {"group": "week", "step": 1},
+    "MN1": {"group": "month", "step": 1},
+}
+TWELVE_DATA_DAILY_REQUEST_LIMIT = 740  # keep a safety reserve below Basic's 800/day
+TWELVE_DATA_MIN_REQUEST_INTERVAL = 12  # at most five requests/minute
+TWELVE_DATA_MAX_SPOT_GAP = 8.0  # reject a candle feed materially off Swissquote
+TWELVE_DATA_USAGE_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "data", "twelve_data_usage.json")
+)
 
 # Longer, real-candle windows for strategy replay. These ranges are deliberately
 # separate from the short windows used for responsive live analysis.
@@ -76,6 +139,8 @@ MAX_SOURCE_SPREAD = 75.0
 MAX_FUTURES_SPOT_DEVIATION = 100.0
 
 _ohlcv_cache: Dict[str, Tuple["OHLCVData", float]] = {}
+_twelve_data_cache: Dict[str, "OHLCVData"] = {}
+_twelve_data_request_lock = asyncio.Lock()
 _price_cache: Tuple[float, float] = (0.0, 0.0)   # (price, timestamp)
 _price_bbo_cache: Tuple[float, float, float] = (0.0, 0.0, 0.0)  # bid, ask, timestamp
 _price_source_cache = "unavailable"
@@ -104,6 +169,11 @@ class OHLCVData:
 
     def __len__(self):
         return len(self.closes)
+
+
+def is_verified_spot_candle_source(source: str) -> bool:
+    """Whether candles are valid XAU/USD spot data for live signal paths."""
+    return str(source or "") in VERIFIED_SPOT_CANDLE_SOURCES
 
 
 def _clean(series: list) -> list:
@@ -161,12 +231,19 @@ def _aligned_ohlcv_rows(quote: dict, raw_timestamps: list) -> tuple:
     return opens, highs, lows, closes, volumes, timestamps
 
 
-def _aggregate_bars(data: "OHLCVData", step: int) -> "OHLCVData":
-    """Aggregate complete provider bars on stable UTC candle boundaries."""
+def _aggregate_bars(
+    data: "OHLCVData",
+    step: int,
+    *,
+    base_bar_seconds: int = None,
+) -> "OHLCVData":
+    """Aggregate only complete, contiguous provider bars on UTC boundaries."""
+    if base_bar_seconds is None:
+        base_bar_seconds = 3600 if step == 4 else 60
     n    = len(data.closes)
     opens, highs, lows, closes, volumes, timestamps = [], [], [], [], [], []
     if data.timestamps and len(data.timestamps) == n:
-        bucket_seconds = step * 60 if step == 3 else step * 3600
+        bucket_seconds = step * base_bar_seconds
         groups = []
         current_key = None
         for i, timestamp in enumerate(data.timestamps):
@@ -177,7 +254,14 @@ def _aggregate_bars(data: "OHLCVData", step: int) -> "OHLCVData":
                 current_key = key
             groups[-1].append(i)
         for indices in groups:
-            if len(indices) != step:
+            if (
+                len(indices) != step
+                or any(
+                    float(data.timestamps[right])
+                    - float(data.timestamps[left]) != base_bar_seconds
+                    for left, right in zip(indices, indices[1:])
+                )
+            ):
                 continue
             first, last = indices[0], indices[-1]
             opens.append(data.opens[first])
@@ -198,7 +282,8 @@ def _aggregate_bars(data: "OHLCVData", step: int) -> "OHLCVData":
                                     timestamps=timestamps,
                                     fetched_at=data.fetched_at,
                                     price_source=data.price_source,
-                                    candle_source=data.candle_source)
+                                    candle_source=data.candle_source,
+                                    symbol=data.symbol)
     result.price        = data.price
     return result
 
@@ -350,9 +435,8 @@ async def get_gold_price(force_refresh: bool = False) -> float:
 def get_cached_gold_quote(mid_price: float) -> dict:
     """Pair a validated price snapshot with source identity and fresh bid/ask.
 
-    Yahoo GC=F is a futures proxy, not an executable XAU/USD quote. Its value
-    remains available for chart context but must not be used to open or close
-    an XAU/USD position.
+    Swissquote is the executable XAU/USD quote. The historical Yahoo futures
+    proxy must never be used to open or close an XAU/USD position.
     """
     try:
         mid_price = float(mid_price)
@@ -381,9 +465,313 @@ def get_cached_gold_quote(mid_price: float) -> dict:
     }
 
 
-# ─── Historical OHLCV ─────────────────────────────────────────────────────────
+def _parse_twelve_data_timestamp(value) -> Optional[float]:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).timestamp()
+
+
+def _parse_twelve_data_payload(
+    payload: dict,
+    group: str,
+    *,
+    fetched_at: float = None,
+) -> Optional["OHLCVData"]:
+    """Validate and normalize Twelve Data's descending XAU/USD response."""
+    config = TWELVE_DATA_GROUPS.get(group)
+    if not config or not isinstance(payload, dict) or payload.get("status") != "ok":
+        return None
+
+    meta = payload.get("meta") or {}
+    symbol = str(meta.get("symbol") or "").replace(" ", "").upper()
+    interval = str(meta.get("interval") or "").lower()
+    if symbol != "XAU/USD" or interval != config["interval"].lower():
+        return None
+
+    values = payload.get("values")
+    if not isinstance(values, list):
+        return None
+
+    current_time = float(fetched_at if fetched_at is not None else time.time())
+    parsed_rows = []
+    for row in values:
+        if not isinstance(row, dict):
+            continue
+        timestamp = _parse_twelve_data_timestamp(row.get("datetime"))
+        if timestamp is None or timestamp > current_time + 5:
+            continue
+        try:
+            opening, high, low, close = (
+                float(row[name]) for name in ("open", "high", "low", "close")
+            )
+            volume = float(row.get("volume") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if (
+            not all(math.isfinite(value) for value in (opening, high, low, close, volume))
+            or min(opening, high, low, close) <= 0
+            or high < max(opening, close)
+            or low > min(opening, close)
+            or high < low
+        ):
+            continue
+        parsed_rows.append(
+            (timestamp, opening, high, low, close, max(volume, 0.0))
+        )
+
+    parsed_rows.sort(key=lambda row: row[0])
+    if len(parsed_rows) < MIN_CANDLES:
+        return None
+    if any(
+        right[0] <= left[0]
+        for left, right in zip(parsed_rows, parsed_rows[1:])
+    ):
+        return None
+
+    timestamps, opens, highs, lows, closes, volumes = map(
+        list, zip(*parsed_rows)
+    )
+    return OHLCVData(
+        opens,
+        highs,
+        lows,
+        closes,
+        volumes,
+        spot_price=closes[-1],
+        timestamps=timestamps,
+        fetched_at=current_time,
+        price_source="twelve_data",
+        candle_source=TWELVE_DATA_CANDLE_SOURCE,
+        symbol="XAU/USD",
+    )
+
+
+def _reserve_twelve_data_request(now: float = None) -> tuple[bool, str]:
+    """Persist a conservative daily API budget before making a provider call."""
+    current_time = float(now if now is not None else time.time())
+    day = datetime.fromtimestamp(current_time, tz=timezone.utc).date().isoformat()
+    try:
+        with open(TWELVE_DATA_USAGE_PATH, "r", encoding="utf-8") as state_file:
+            state = json.load(state_file)
+        if not isinstance(state, dict):
+            return False, "usage state is invalid"
+    except FileNotFoundError:
+        state = {}
+    except (OSError, json.JSONDecodeError):
+        return False, "usage state cannot be read"
+
+    if state.get("utc_date") != day:
+        requests_today = 0
+        last_request_at = 0.0
+    else:
+        try:
+            requests_today = max(0, int(state.get("requests_today", 0)))
+            last_request_at = max(0.0, float(state.get("last_request_at", 0.0)))
+        except (TypeError, ValueError):
+            return False, "usage state is invalid"
+
+    if requests_today >= TWELVE_DATA_DAILY_REQUEST_LIMIT:
+        return False, "daily safety limit reached"
+    if current_time - last_request_at < TWELVE_DATA_MIN_REQUEST_INTERVAL:
+        return False, "provider request interval not reached"
+
+    updated = {
+        "utc_date": day,
+        "requests_today": requests_today + 1,
+        "last_request_at": current_time,
+    }
+    temporary_path = f"{TWELVE_DATA_USAGE_PATH}.tmp"
+    try:
+        os.makedirs(os.path.dirname(TWELVE_DATA_USAGE_PATH), exist_ok=True)
+        with open(temporary_path, "w", encoding="utf-8") as state_file:
+            json.dump(updated, state_file)
+        os.replace(temporary_path, TWELVE_DATA_USAGE_PATH)
+    except OSError:
+        try:
+            os.remove(temporary_path)
+        except OSError:
+            pass
+        return False, "usage state cannot be saved"
+    return True, ""
+
+
+async def _fetch_twelve_data_group(group: str) -> Optional["OHLCVData"]:
+    """Fetch a quota-limited, shared XAU/USD series for one interval group."""
+    config = TWELVE_DATA_GROUPS.get(group)
+    if not config:
+        return None
+
+    now = time.time()
+    cached = _twelve_data_cache.get(group)
+    if cached and now - cached.fetched_at < config["refresh_seconds"]:
+        return cached
+
+    async with _twelve_data_request_lock:
+        now = time.time()
+        cached = _twelve_data_cache.get(group)
+        if cached and now - cached.fetched_at < config["refresh_seconds"]:
+            return cached
+
+        api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
+        if not api_key:
+            logger.warning("Twelve Data API key is unavailable; candle fetch skipped.")
+            return None
+
+        reserved, reason = _reserve_twelve_data_request(now)
+        if not reserved:
+            if reason == "daily safety limit reached":
+                logger.warning("Twelve Data daily safety limit reached; failing closed.")
+            elif reason != "provider request interval not reached":
+                logger.error("Twelve Data request blocked: %s.", reason)
+            return None
+
+        params = {
+            "symbol": "XAU/USD",
+            "interval": config["interval"],
+            "outputsize": config["outputsize"],
+            "timezone": "UTC",
+            "apikey": api_key,
+        }
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(
+                    TWELVE_DATA_URL,
+                    params=params,
+                    headers=HEADERS,
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as response:
+                    if response.status != 200:
+                        logger.warning(
+                            "Twelve Data returned HTTP %s for %s candles.",
+                            response.status,
+                            group,
+                        )
+                        return None
+                    payload = await response.json(content_type=None)
+        except Exception as error:
+            # Do not log the exception text: HTTP errors can include the API
+            # URL, whose query string contains the secret key.
+            logger.warning(
+                "Twelve Data request failed for %s (%s).",
+                group,
+                type(error).__name__,
+            )
+            return None
+
+        data = _parse_twelve_data_payload(payload, group, fetched_at=time.time())
+        if data is None:
+            error_code = payload.get("code") if isinstance(payload, dict) else None
+            logger.warning(
+                "Twelve Data returned invalid XAU/USD %s candles (code=%s).",
+                group,
+                error_code,
+            )
+            return None
+
+        _twelve_data_cache[group] = data
+        logger.info(
+            "Twelve Data returned %d XAU/USD %s candles.",
+            len(data),
+            group,
+        )
+        return data
+
 
 async def _fetch_ohlcv_raw(
+    timeframe: str,
+    *,
+    data_range: str = None,
+    include_live_spot: bool = True,
+) -> Optional["OHLCVData"]:
+    """Fetch live XAU/USD candles from Twelve Data, never Yahoo fallbacks."""
+    if not include_live_spot:
+        return await _fetch_yahoo_ohlcv_raw(
+            timeframe,
+            data_range=data_range,
+            include_live_spot=False,
+        )
+
+    params = TWELVE_DATA_TF_PARAMS.get(timeframe)
+    if not params:
+        logger.warning("No Twelve Data candle mapping for %s.", timeframe)
+        return None
+
+    group = params["group"]
+    base = await _fetch_twelve_data_group(group)
+    if base is None:
+        return None
+
+    if group == "minute" and base.timestamps:
+        newest_bar_end = base.timestamps[-1] + TWELVE_DATA_GROUPS[group]["bar_seconds"]
+        source_age = time.time() - newest_bar_end
+        if source_age > 3 * TWELVE_DATA_GROUPS[group]["bar_seconds"]:
+            logger.warning(
+                "[%s] Twelve Data candles are stale by %.0fs; failing closed.",
+                timeframe,
+                source_age,
+            )
+            return None
+
+    step = int(params["step"])
+    if step > 1:
+        data = _aggregate_bars(
+            base,
+            step,
+            base_bar_seconds=TWELVE_DATA_GROUPS[group]["bar_seconds"],
+        )
+    else:
+        data = OHLCVData(
+            list(base.opens),
+            list(base.highs),
+            list(base.lows),
+            list(base.closes),
+            list(base.volumes),
+            spot_price=base.price,
+            timestamps=list(base.timestamps),
+            fetched_at=base.fetched_at,
+            price_source=base.price_source,
+            candle_source=base.candle_source,
+            symbol=base.symbol,
+        )
+
+    if len(data) < MIN_CANDLES or len(data.timestamps) != len(data):
+        logger.warning(
+            "Twelve Data has insufficient complete %s candles (%d).",
+            timeframe,
+            len(data),
+        )
+        return None
+
+    spot = await get_gold_price()
+    if spot <= 0:
+        logger.warning("[%s] Swissquote unavailable; Twelve Data candles withheld.", timeframe)
+        return None
+
+    if (
+        group == "minute"
+        and abs(float(base.closes[-1]) - spot) > TWELVE_DATA_MAX_SPOT_GAP
+    ):
+        logger.warning(
+            "[%s] Twelve Data and Swissquote differ by %.2f; candles withheld.",
+            timeframe,
+            abs(float(base.closes[-1]) - spot),
+        )
+        return None
+
+    data.price = spot
+    data.price_source = "spot"
+    data.candle_source = TWELVE_DATA_CANDLE_SOURCE
+    data.symbol = "XAU/USD"
+    return data
+
+
+# ─── Historical OHLCV ─────────────────────────────────────────────────────────
+
+async def _fetch_yahoo_ohlcv_raw(
     timeframe: str,
     *,
     data_range: str = None,
@@ -510,6 +898,7 @@ async def _fetch_ohlcv_raw(
             fetched_at=time.time(),
             price_source="spot" if spot_price and spot_price > 0 else "yf_futures",
             candle_source=candle_source,
+            symbol="GC=F",
         )
 
         if aggregate_h4:
@@ -532,7 +921,7 @@ async def _fetch_ohlcv_raw(
 
 
 async def fetch_ohlcv(timeframe: str) -> Optional["OHLCVData"]:
-    """Fetch with a timeframe-aware TTL; falls back to simulation if YF fails."""
+    """Fetch live XAU/USD candles with a timeframe-aware cache."""
     cached_data = None
     cache_ttl = OHLCV_TTL_BY_TIMEFRAME.get(timeframe, OHLCV_TTL)
     async with _cache_lock:
@@ -556,7 +945,11 @@ async def fetch_ohlcv(timeframe: str) -> Optional["OHLCVData"]:
     data = await _fetch_ohlcv_raw(timeframe)
 
     if data is None:
-        logger.warning(f"OHLCV fetch failed for {timeframe} — using simulation fallback.")
+        logger.warning(
+            "Verified live candles unavailable for %s — using non-actionable "
+            "simulation fallback.",
+            timeframe,
+        )
         data = _simulate_ohlcv(timeframe)
 
     if data is not None:
@@ -602,7 +995,7 @@ async def fetch_historical_ohlcv(
     if timeframe not in BACKTEST_HISTORY_RANGES:
         raise ValueError(f"Unsupported historical timeframe: {timeframe}")
 
-    data = await _fetch_ohlcv_raw(
+    data = await _fetch_yahoo_ohlcv_raw(
         timeframe,
         data_range=BACKTEST_HISTORY_RANGES[timeframe],
         include_live_spot=True,
@@ -653,7 +1046,7 @@ async def fetch_historical_ohlcv(
 def _simulate_ohlcv(timeframe: str, n: int = 80) -> "OHLCVData":
     """
     Generate realistic simulated OHLCV data seeded on the current time bucket.
-    Used when Yahoo Finance is unreachable (e.g. weekend, network error).
+    Used only for non-actionable display when verified candles are unavailable.
     Produces a plausible random-walk chart around ~3,300 USD for chart rendering.
     """
     # Seed is stable per timeframe + 4-hour bucket so results are consistent

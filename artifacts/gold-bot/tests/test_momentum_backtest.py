@@ -26,7 +26,7 @@ class HistoricalCandleFetchTests(unittest.IsolatedAsyncioTestCase):
             fetched_at=1800.0,
         )
         with patch.object(
-            market_data, "_fetch_ohlcv_raw", new=AsyncMock(return_value=data)
+            market_data, "_fetch_yahoo_ohlcv_raw", new=AsyncMock(return_value=data)
         ) as fetch:
             result = await market_data.fetch_historical_ohlcv(
                 "M15", now=1800.0
@@ -53,7 +53,7 @@ class HistoricalCandleFetchTests(unittest.IsolatedAsyncioTestCase):
             timestamps=[float(i * 900) for i in range(100)],
         )
         with patch.object(
-            market_data, "_fetch_ohlcv_raw", new=AsyncMock(return_value=simulated)
+            market_data, "_fetch_yahoo_ohlcv_raw", new=AsyncMock(return_value=simulated)
         ):
             result = await market_data.fetch_historical_ohlcv(
                 "M15", now=200_000.0
@@ -73,7 +73,7 @@ class HistoricalCandleFetchTests(unittest.IsolatedAsyncioTestCase):
             symbol="GC=F",
         )
         with patch.object(
-            market_data, "_fetch_ohlcv_raw", new=AsyncMock(return_value=futures_only)
+            market_data, "_fetch_yahoo_ohlcv_raw", new=AsyncMock(return_value=futures_only)
         ):
             result = await market_data.fetch_historical_ohlcv(
                 "M15", now=200_000.0

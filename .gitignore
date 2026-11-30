@@ -46,4 +46,6 @@ Thumbs.db
 
 # Replit
 .cache/
+artifacts/gold-bot/data/twelve_data_usage.json
+artifacts/gold-bot/data/twelve_data_usage.json.tmp
 .local/

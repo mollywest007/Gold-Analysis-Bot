@@ -12,6 +12,7 @@ from .scoring import score_directions
 from .setups import SetupCandidate, detect_setups
 from .structure import StructureSnapshot, analyze_structure
 from .validation import validate_candidate
+from src.analysis.market_data import is_verified_spot_candle_source
 
 
 def _data_is_spot_normalized(data) -> bool:
@@ -19,7 +20,9 @@ def _data_is_spot_normalized(data) -> bool:
         data is not None
         and not bool(getattr(data, "is_simulated", False))
         and getattr(data, "price_source", "") == "spot"
-        and getattr(data, "candle_source", "") == "spot_normalized_futures"
+        and is_verified_spot_candle_source(
+            getattr(data, "candle_source", "")
+        )
     )
 
 

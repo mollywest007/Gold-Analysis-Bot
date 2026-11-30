@@ -17,6 +17,7 @@ Only one instance can run at a time (Telegram long-polling limitation).
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | From @BotFather on Telegram |
 | `GOOGLE_AI_KEY` | Google AI (Gemini) API key |
+| `TWELVE_DATA_API_KEY` | Twelve Data XAU/USD spot-candle API key |
 | `ALLOWED_USER_ID` | Your numeric Telegram user ID (preferred, more secure) |
 | `ALLOWED_USERNAME` | Fallback if `ALLOWED_USER_ID` is not set (defaults to `nailythachad`) |
 
@@ -137,11 +138,18 @@ historical evidence.
 ## Analysis data boundary
 
 The active decision uses its configured context, setup, and optional
-refinement timeframes. Only completed, fresh, spot-normalized candles from the
+refinement timeframes. Only completed, fresh, verified spot candles from the
 required context and setup roles can support an actionable signal. Missing,
 stale, simulated, or unverified data must not create positive evidence.
 Legacy report fields remain for client compatibility; they must not create
 synthetic macro, intermarket, or institutional conviction.
+
+Live scans use Swissquote as the only executable spot quote and Twelve Data's
+native XAU/USD candles. Yahoo GC=F is isolated to historical replay and must
+never supply live entry or exit candles. The Twelve Data API key belongs in
+Replit Secrets as `TWELVE_DATA_API_KEY`; never log it. Respect the free-tier
+request budget and fail closed when its quota, candle freshness, or
+Swissquote-to-candle consistency checks fail.
 
 Optional refinement data can add context only when validated; otherwise it is
 treated as missing. The Scalp/Intraday coordinator keeps separate alert
