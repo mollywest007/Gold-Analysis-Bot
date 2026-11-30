@@ -83,6 +83,7 @@ _tp_reanalysis_start_sent: Dict[str, bool] = {}
 # Track which reminder milestones have been sent per trade.
 # Structure: { "trade_id": {"entry", "update_2x", "update_6x"} }
 _reminded_trade_ids: Dict[str, Set[str]] = {}
+ANALYSIS_SCAN_EARLY_TOLERANCE_SECONDS = 0.25
 
 # Reminder milestones are calculated from the trade's own timeframe below.
 # The scheduler runs every 10 minutes, so each milestone has a window wide
@@ -206,7 +207,10 @@ def _due_analysis_streams(
         )
         scan_key = (account_id, engine_mode, state_key)
         last_scan = _last_analysis_scan_at.get(scan_key)
-        if last_scan is None or now - last_scan >= interval:
+        if (
+            last_scan is None
+            or now - last_scan >= interval - ANALYSIS_SCAN_EARLY_TOLERANCE_SECONDS
+        ):
             due.append(spec)
             _last_analysis_scan_at[scan_key] = now
     return due

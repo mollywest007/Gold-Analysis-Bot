@@ -49,14 +49,14 @@ VERIFIED_SPOT_CANDLE_SOURCES = frozenset({
 TWELVE_DATA_GROUPS: Dict[str, Dict] = {
     "minute": {
         "interval": "1min",
-        "outputsize": 3000,
-        "refresh_seconds": 150,
+        "outputsize": 5000,
+        "refresh_seconds": 128,
         "bar_seconds": 60,
     },
     "hour": {
         "interval": "1h",
-        "outputsize": 500,
-        "refresh_seconds": 15 * 60,
+        "outputsize": 1500,
+        "refresh_seconds": 18 * 60,
         "bar_seconds": 60 * 60,
     },
     "day": {
@@ -90,8 +90,9 @@ TWELVE_DATA_TF_PARAMS: Dict[str, Dict] = {
     "W1":  {"group": "week", "step": 1},
     "MN1": {"group": "month", "step": 1},
 }
-TWELVE_DATA_DAILY_REQUEST_LIMIT = 740  # keep a safety reserve below Basic's 800/day
+TWELVE_DATA_DAILY_REQUEST_LIMIT = 790  # retain 10 requests below Basic's 800/day
 TWELVE_DATA_MIN_REQUEST_INTERVAL = 12  # at most five requests/minute
+TWELVE_DATA_MAX_CANDLE_AGE_SECONDS = 210  # measured provider lag + cache cycle + scan tick
 TWELVE_DATA_MAX_SPOT_GAP = 8.0  # reject a candle feed materially off Swissquote
 TWELVE_DATA_USAGE_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "data", "twelve_data_usage.json")
@@ -673,10 +674,31 @@ async def _fetch_twelve_data_group(group: str) -> Optional["OHLCVData"]:
             return None
 
         _twelve_data_cache[group] = data
+        latest_bar_open = data.timestamps[-1] if data.timestamps else None
+        latest_bar_open_age = (
+            max(0.0, time.time() - latest_bar_open)
+            if latest_bar_open is not None
+            else None
+        )
+        latest_bar_state = (
+            "forming"
+            if latest_bar_open is not None
+            and latest_bar_open + config["bar_seconds"] > time.time()
+            else "complete"
+        )
+        latest_bar_open_utc = (
+            datetime.fromtimestamp(latest_bar_open, timezone.utc).isoformat()
+            if latest_bar_open is not None
+            else "unavailable"
+        )
         logger.info(
-            "Twelve Data returned %d XAU/USD %s candles.",
+            "Twelve Data returned %d XAU/USD %s candles; latest bar opened %s "
+            "(%s; open age %.0fs).",
             len(data),
             group,
+            latest_bar_open_utc,
+            latest_bar_state,
+            latest_bar_open_age if latest_bar_open_age is not None else -1.0,
         )
         return data
 
@@ -708,7 +730,7 @@ async def _fetch_ohlcv_raw(
     if group == "minute" and base.timestamps:
         newest_bar_end = base.timestamps[-1] + TWELVE_DATA_GROUPS[group]["bar_seconds"]
         source_age = time.time() - newest_bar_end
-        if source_age > 3 * TWELVE_DATA_GROUPS[group]["bar_seconds"]:
+        if source_age > TWELVE_DATA_MAX_CANDLE_AGE_SECONDS:
             logger.warning(
                 "[%s] Twelve Data candles are stale by %.0fs; failing closed.",
                 timeframe,

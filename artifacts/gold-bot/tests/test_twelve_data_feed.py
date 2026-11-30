@@ -1,5 +1,6 @@
 """Tests for the verified, quota-limited live XAU/USD candle feed."""
 import json
+import math
 import os
 import sys
 import tempfile
@@ -33,6 +34,23 @@ class TwelveDataFeedTests(unittest.IsolatedAsyncioTestCase):
         market_data._twelve_data_cache.update(self.original_cache)
         self.usage_path_patch.stop()
         self.temp_dir.cleanup()
+
+    def test_live_history_and_refresh_budget_fit_below_free_tier_limit(self):
+        daily_calls = sum(
+            math.ceil(24 * 60 * 60 / config["refresh_seconds"])
+            for config in market_data.TWELVE_DATA_GROUPS.values()
+        )
+
+        self.assertEqual(market_data.TWELVE_DATA_GROUPS["minute"]["outputsize"], 5000)
+        self.assertEqual(market_data.TWELVE_DATA_GROUPS["hour"]["outputsize"], 1500)
+        self.assertLessEqual(
+            daily_calls, market_data.TWELVE_DATA_DAILY_REQUEST_LIMIT
+        )
+        self.assertLess(market_data.TWELVE_DATA_DAILY_REQUEST_LIMIT, 800)
+        self.assertLessEqual(
+            75 + market_data.TWELVE_DATA_GROUPS["minute"]["refresh_seconds"] + 5,
+            market_data.TWELVE_DATA_MAX_CANDLE_AGE_SECONDS,
+        )
 
     @staticmethod
     def _payload(*, now=None, count=120, group="minute"):
@@ -272,12 +290,16 @@ class TwelveDataFeedTests(unittest.IsolatedAsyncioTestCase):
             market_data,
             "_reserve_twelve_data_request",
             return_value=(True, ""),
-        ):
+        ), self.assertLogs("src.analysis.market_data", level="INFO") as logs:
             first = await market_data._fetch_twelve_data_group("minute")
             second = await market_data._fetch_twelve_data_group("minute")
 
         self.assertIs(first, second)
         self.assertEqual(session.calls, 1)
+        self.assertRegex(
+            "\n".join(logs.output),
+            r"latest bar opened .+ \((forming|complete); open age \d+s\)",
+        )
 
     async def test_provider_exception_does_not_log_api_key(self):
         key = "not-a-real-test-key"

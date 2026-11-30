@@ -36,7 +36,7 @@ class ModeSpecificProfileTests(unittest.TestCase):
                 alerts._due_analysis_streams(specs, 123, now=100.0), specs
             )
             self.assertEqual(
-                alerts._due_analysis_streams(specs, 123, now=105.0), [specs[0]]
+                alerts._due_analysis_streams(specs, 123, now=104.9), [specs[0]]
             )
             self.assertEqual(
                 alerts._due_analysis_streams(specs, 123, now=115.0), specs
