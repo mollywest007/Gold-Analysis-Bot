@@ -21,7 +21,8 @@ HEADERS = {
     "Accept":     "application/json, text/plain, */*",
 }
 
-# Yahoo intervals/ranges are retained only for historical replay.
+# Yahoo Finance GC=F candles are the active analysis feed. The series is
+# normalized to Swissquote spot only when the existing basis validation passes.
 TF_PARAMS: Dict[str, Dict] = {
     "M1":  {"interval": "1m",  "range": "7d"},
     # Historical M3 replay is built from 1-minute Yahoo candles.
@@ -36,15 +37,11 @@ TF_PARAMS: Dict[str, Dict] = {
     "MN1": {"interval": "1mo", "range": "10y"},
 }
 
-# Live signal candles come directly from Twelve Data's XAU/USD spot series.
-# One shared intraday 1-minute request feeds all Scalp/Intraday intervals;
-# slower groups keep the Basic plan's daily request budget available for
-# higher-timeframe modes. Yahoo remains isolated to historical replay below.
+# Twelve Data and SiftingIO implementations are retained for isolated tests and
+# rollback reference only; live scans do not call either provider.
 TWELVE_DATA_URL = "https://api.twelvedata.com/time_series"
-TWELVE_DATA_CANDLE_SOURCE = "twelve_data_spot"
 VERIFIED_SPOT_CANDLE_SOURCES = frozenset({
-    "spot_normalized_futures",  # historical/test compatibility only
-    TWELVE_DATA_CANDLE_SOURCE,
+    "spot_normalized_futures",
 })
 TWELVE_DATA_GROUPS: Dict[str, Dict] = {
     "minute": {
@@ -152,6 +149,13 @@ _twelve_data_health = {
     "updated_at": 0.0,
     "utc_date": "",
 }
+_live_candle_health = {
+    "provider": "Yahoo Finance",
+    "status": "unknown",
+    "reason": "",
+    "timeframe": None,
+    "updated_at": 0.0,
+}
 _price_cache: Tuple[float, float] = (0.0, 0.0)   # (price, timestamp)
 _price_bbo_cache: Tuple[float, float, float] = (0.0, 0.0, 0.0)  # bid, ask, timestamp
 _price_source_cache = "unavailable"
@@ -185,6 +189,18 @@ class OHLCVData:
 def is_verified_spot_candle_source(source: str) -> bool:
     """Whether candles are valid XAU/USD spot data for live signal paths."""
     return str(source or "") in VERIFIED_SPOT_CANDLE_SOURCES
+
+
+def _set_live_candle_health(
+    status: str, reason: str = "", timeframe: str = None
+) -> None:
+    _live_candle_health.update({
+        "provider": "Yahoo Finance",
+        "status": str(status),
+        "reason": str(reason),
+        "timeframe": timeframe,
+        "updated_at": time.time(),
+    })
 
 
 def _clean(series: list) -> list:
@@ -486,6 +502,9 @@ def _parse_twelve_data_timestamp(value) -> Optional[float]:
     return parsed.astimezone(timezone.utc).timestamp()
 
 
+LEGACY_TWELVE_DATA_CANDLE_SOURCE = "twelve_data_spot"
+
+
 def _parse_twelve_data_payload(
     payload: dict,
     group: str,
@@ -556,7 +575,7 @@ def _parse_twelve_data_payload(
         timestamps=timestamps,
         fetched_at=current_time,
         price_source="twelve_data",
-        candle_source=TWELVE_DATA_CANDLE_SOURCE,
+        candle_source=LEGACY_TWELVE_DATA_CANDLE_SOURCE,
         symbol="XAU/USD",
     )
 
@@ -683,6 +702,11 @@ def get_twelve_data_health_snapshot() -> dict:
             "updated_at": 0.0,
         }
     return {**usage, **_twelve_data_health}
+
+
+def get_live_candle_health_snapshot() -> dict:
+    """Return health for the active Yahoo Finance candle provider."""
+    return dict(_live_candle_health)
 
 
 def _set_twelve_data_health(
@@ -1085,101 +1109,27 @@ async def _fetch_ohlcv_raw(
     data_range: str = None,
     include_live_spot: bool = True,
 ) -> Optional["OHLCVData"]:
-    """Fetch live XAU/USD candles from Twelve Data, never Yahoo fallbacks."""
-    if not include_live_spot:
-        return await _fetch_yahoo_ohlcv_raw(
-            timeframe,
-            data_range=data_range,
-            include_live_spot=False,
-        )
-
-    params = TWELVE_DATA_TF_PARAMS.get(timeframe)
-    if not params:
-        logger.warning("No Twelve Data candle mapping for %s.", timeframe)
-        _set_twelve_data_health(
-            "unavailable", None, f"no candle mapping for {timeframe}"
-        )
-        return None
-
-    group = params["group"]
-    base = await _fetch_twelve_data_group(group)
-    if base is None:
-        return None
-
-    if group == "minute" and base.timestamps:
-        newest_bar_end = base.timestamps[-1] + TWELVE_DATA_GROUPS[group]["bar_seconds"]
-        source_age = time.time() - newest_bar_end
-        if source_age > TWELVE_DATA_MAX_CANDLE_AGE_SECONDS:
-            _set_twelve_data_health(
-                "unavailable", group, f"candles stale by {source_age:.0f}s"
-            )
-            logger.warning(
-                "[%s] Twelve Data candles are stale by %.0fs; failing closed.",
-                timeframe,
-                source_age,
-            )
-            return None
-
-    step = int(params["step"])
-    if step > 1:
-        data = _aggregate_bars(
-            base,
-            step,
-            base_bar_seconds=TWELVE_DATA_GROUPS[group]["bar_seconds"],
-        )
-    else:
-        data = OHLCVData(
-            list(base.opens),
-            list(base.highs),
-            list(base.lows),
-            list(base.closes),
-            list(base.volumes),
-            spot_price=base.price,
-            timestamps=list(base.timestamps),
-            fetched_at=base.fetched_at,
-            price_source=base.price_source,
-            candle_source=base.candle_source,
-            symbol=base.symbol,
-        )
-
-    if len(data) < MIN_CANDLES or len(data.timestamps) != len(data):
-        _set_twelve_data_health(
-            "unavailable", group, f"insufficient complete {timeframe} candles"
-        )
-        logger.warning(
-            "Twelve Data has insufficient complete %s candles (%d).",
-            timeframe,
-            len(data),
-        )
-        return None
-
-    spot = await get_gold_price()
-    if spot <= 0:
-        _set_twelve_data_health(
-            "unavailable", group, "Swissquote quote unavailable"
-        )
-        logger.warning("[%s] Swissquote unavailable; Twelve Data candles withheld.", timeframe)
-        return None
-
+    """Fetch live analysis candles from Yahoo Finance."""
+    data = await _fetch_yahoo_ohlcv_raw(
+        timeframe,
+        data_range=data_range,
+        include_live_spot=include_live_spot,
+    )
     if (
-        group == "minute"
-        and abs(float(base.closes[-1]) - spot) > TWELVE_DATA_MAX_SPOT_GAP
+        data is not None
+        and not data.is_simulated
+        and data.price_source == "spot"
+        and data.candle_source == "spot_normalized_futures"
     ):
-        _set_twelve_data_health(
-            "unavailable", group, "Swissquote/candle price mismatch"
+        _set_live_candle_health("available", timeframe=timeframe)
+    else:
+        reason = (
+            "Yahoo Finance candles or the matching Swissquote spot quote "
+            "were unavailable or failed validation."
         )
-        logger.warning(
-            "[%s] Twelve Data and Swissquote differ by %.2f; candles withheld.",
-            timeframe,
-            abs(float(base.closes[-1]) - spot),
+        _set_live_candle_health(
+            "unavailable", reason=reason, timeframe=timeframe
         )
-        return None
-
-    data.price = spot
-    data.price_source = "spot"
-    data.candle_source = TWELVE_DATA_CANDLE_SOURCE
-    data.symbol = "XAU/USD"
-    _set_twelve_data_health("available", group)
     return data
 
 

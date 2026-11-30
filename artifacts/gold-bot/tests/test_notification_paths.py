@@ -80,7 +80,7 @@ class NotificationPathTests(unittest.IsolatedAsyncioTestCase):
             tp3=130.0,
             atr=5.0,
             price_source="spot",
-            candle_source="twelve_data_spot",
+            candle_source="spot_normalized_futures",
         )
 
         self.assertFalse(
@@ -102,7 +102,7 @@ class NotificationPathTests(unittest.IsolatedAsyncioTestCase):
             tp3=70.0,
             atr=5.0,
             price_source="spot",
-            candle_source="twelve_data_spot",
+            candle_source="spot_normalized_futures",
         )
 
         self.assertFalse(

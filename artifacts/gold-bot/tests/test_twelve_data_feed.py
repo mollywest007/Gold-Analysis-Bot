@@ -204,78 +204,6 @@ class TwelveDataFeedTests(unittest.IsolatedAsyncioTestCase):
         aggregated = market_data._aggregate_bars(gapped, 3)
         self.assertLess(len(aggregated), len(result))
 
-    async def test_live_fetch_uses_twelve_data_and_swissquote_without_basis_shift(self):
-        now = time.time()
-        base = market_data._parse_twelve_data_payload(
-            self._payload(now=now, count=1200),
-            "minute",
-            fetched_at=now,
-        )
-        spot = base.closes[-1] + 1.25
-        with patch.object(
-            market_data,
-            "_fetch_twelve_data_group",
-            new=AsyncMock(return_value=base),
-        ), patch.object(
-            market_data,
-            "get_gold_price",
-            new=AsyncMock(return_value=spot),
-        ):
-            data = await market_data._fetch_ohlcv_raw("M15")
-
-        self.assertIsNotNone(data)
-        self.assertGreaterEqual(len(data), 30)
-        self.assertEqual(data.price, spot)
-        self.assertIn(data.closes[-1], base.closes)
-        self.assertEqual(data.price_source, "spot")
-        self.assertEqual(data.candle_source, "twelve_data_spot")
-        self.assertEqual(data.symbol, "XAU/USD")
-
-    async def test_live_fetch_rejects_spot_disagreement(self):
-        now = time.time()
-        base = market_data._parse_twelve_data_payload(
-            self._payload(now=now, count=1200),
-            "minute",
-            fetched_at=now,
-        )
-        with patch.object(
-            market_data,
-            "_fetch_twelve_data_group",
-            new=AsyncMock(return_value=base),
-        ), patch.object(
-            market_data,
-            "get_gold_price",
-            new=AsyncMock(return_value=base.closes[-1] + 20),
-        ):
-            data = await market_data._fetch_ohlcv_raw("M15")
-
-        self.assertIsNone(data)
-
-    async def test_live_fetch_rejects_delayed_minute_candles(self):
-        now = time.time()
-        payload = self._payload(now=now, count=1200)
-        for row in payload["values"]:
-            shifted = _timestamp(row["datetime"]) - 600
-            row["datetime"] = datetime.fromtimestamp(
-                shifted, tz=timezone.utc
-            ).strftime("%Y-%m-%d %H:%M:%S")
-        base = market_data._parse_twelve_data_payload(
-            payload, "minute", fetched_at=now
-        )
-        with patch.object(
-            market_data,
-            "_fetch_twelve_data_group",
-            new=AsyncMock(return_value=base),
-        ), patch.object(
-            market_data,
-            "get_gold_price",
-            new=AsyncMock(return_value=base.closes[-1]),
-        ) as price:
-            data = await market_data._fetch_ohlcv_raw("M15")
-
-        self.assertIsNone(data)
-        price.assert_not_awaited()
-
     def test_quota_reservation_is_persisted_and_fails_closed(self):
         now = 1_800_000_000.0
         with patch.object(market_data, "TWELVE_DATA_DAILY_REQUEST_LIMIT", 2):
@@ -439,8 +367,8 @@ class TwelveDataFeedTests(unittest.IsolatedAsyncioTestCase):
             timestamps=[float(candle_open)],
             fetched_at=now,
             price_source="spot",
-            candle_source="twelve_data_spot",
-            symbol="XAU/USD",
+            candle_source="spot_normalized_futures",
+            symbol="GC=F",
         )
         self.assertTrue(_data_is_spot_normalized(data))
         self.assertEqual(

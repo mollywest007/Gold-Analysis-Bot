@@ -140,29 +140,28 @@ class FastExitMonitorTests(unittest.IsolatedAsyncioTestCase):
             bot.send_message.await_args_list[1].kwargs["text"],
         )
 
-    async def test_daily_quota_notice_is_deduplicated(self):
+    async def test_yahoo_candle_outage_notice_is_deduplicated(self):
         bot = AsyncMock()
         snapshot = {
-            "status": "quota_exhausted",
-            "requests_today": 760,
-            "daily_limit": 760,
-            "requests_by_group": {"minute": 675, "hour": 48, "day": 24},
-            "provider_quota_exhausted": False,
-            "state_error": False,
+            "provider": "Yahoo Finance",
+            "status": "unavailable",
+            "reason": "Yahoo Finance fetch failed",
+            "timeframe": "M15",
+            "updated_at": 0.0,
         }
 
         with patch.object(
             alerts.market_data,
-            "get_twelve_data_health_snapshot",
+            "get_live_candle_health_snapshot",
             return_value=snapshot,
         ):
-            await alerts._notify_twelve_data_health(bot, {123})
-            await alerts._notify_twelve_data_health(bot, {123})
+            await alerts._notify_live_candle_health(bot, {123})
+            await alerts._notify_live_candle_health(bot, {123})
 
         self.assertEqual(bot.send_message.await_count, 1)
         text = bot.send_message.await_args.kwargs["text"]
-        self.assertIn("760/760", text)
-        self.assertIn("Open-trade price checks continue", text)
+        self.assertIn("Yahoo Finance", text)
+        self.assertIn("Open-trade price checks", text)
 
 
 if __name__ == "__main__":

@@ -11,13 +11,12 @@ cd artifacts/gold-bot && uv run --with-requirements requirements.txt python main
 
 Only one instance can run at a time (Telegram long-polling limitation).
 
-## Required secrets
+## Secrets
 
 | Secret | Description |
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | From @BotFather on Telegram |
 | `GOOGLE_AI_KEY` | Google AI (Gemini) API key |
-| `TWELVE_DATA_API_KEY` | Twelve Data XAU/USD spot-candle API key |
 | `ALLOWED_USER_ID` | Your numeric Telegram user ID (preferred, more secure) |
 | `ALLOWED_USERNAME` | Fallback if `ALLOWED_USER_ID` is not set (defaults to `nailythachad`) |
 
@@ -144,12 +143,12 @@ stale, simulated, or unverified data must not create positive evidence.
 Legacy report fields remain for client compatibility; they must not create
 synthetic macro, intermarket, or institutional conviction.
 
-Live scans use Swissquote as the only executable spot quote and Twelve Data's
-native XAU/USD candles. Yahoo GC=F is isolated to historical replay and must
-never supply live entry or exit candles. The Twelve Data API key belongs in
-Replit Secrets as `TWELVE_DATA_API_KEY`; never log it. Respect the free-tier
-request budget and fail closed when its quota, candle freshness, or
-Swissquote-to-candle consistency checks fail.
+Live analysis candles come from Yahoo Finance's GC=F series. The existing
+normalization uses the current Swissquote spot quote only when the futures-to-
+spot basis passes its validation; Swissquote remains the only executable quote
+and is used for open-trade checks. The analysis engine continues to require
+completed, fresh, validated candles and the same signal rules. Twelve Data and
+SiftingIO are not used by the active live market-data path.
 
 Optional refinement data can add context only when validated; otherwise it is
 treated as missing. The Scalp/Intraday coordinator keeps separate alert

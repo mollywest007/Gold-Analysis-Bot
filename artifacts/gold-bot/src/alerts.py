@@ -553,69 +553,9 @@ async def _notify_market_health_transition(
             _save_market_health_state(payload)
 
 
-async def _notify_twelve_data_health(bot, subscribers: Set[int]) -> None:
-    """Report exhausted quota or a sustained candle-feed outage once per event."""
-    snapshot = market_data.get_twelve_data_health_snapshot()
-    if snapshot["status"] == "quota_exhausted":
-        if snapshot.get("provider_quota_exhausted"):
-            details = (
-                "Twelve Data reported that its available daily credits are "
-                "exhausted, so the bot has stopped retrying this feed for today."
-            )
-        elif snapshot.get("state_error"):
-            details = (
-                "The local usage ledger could not be read safely, so the bot "
-                "has stopped Twelve Data requests rather than risk exceeding "
-                "the free quota."
-            )
-        else:
-            details = (
-                f"The bot's safety cap is reached "
-                f"({snapshot['requests_today']}/{snapshot['daily_limit']} "
-                "requests; the free plan allows 800/day)."
-            )
-        by_group = snapshot.get("requests_by_group", {})
-        if by_group:
-            breakdown = ", ".join(
-                f"{name}: {count}"
-                for name, count in sorted(by_group.items())
-            )
-            details += f"\nToday's reserved requests by candle group: {breakdown}."
-        warning = (
-            f"⚠️ Twelve Data candle requests are paused. {details}\n"
-            "Fresh cached candles may be reused only while they pass the "
-            "existing freshness checks; once stale, new-entry analysis fails "
-            "closed until the UTC daily reset. Open-trade price checks continue "
-            "independently through Swissquote. If that live quote is unavailable, "
-            "you will receive a separate warning."
-        )
-        await _notify_market_health_transition(
-            bot,
-            subscribers,
-            "twelve_data_quota",
-            unavailable=True,
-            warning_text=warning,
-            recovery_text=(
-                "✅ Twelve Data's daily request budget is available again. "
-                "Candle analysis resumes only after fresh data passes the "
-                "existing validation checks."
-            ),
-        )
-        return
-
-    await _notify_market_health_transition(
-        bot,
-        subscribers,
-        "twelve_data_quota",
-        unavailable=False,
-        warning_text="",
-        recovery_text=(
-            "✅ Twelve Data's daily request budget is available again. "
-            "Candle analysis resumes only after fresh data passes the "
-            "existing validation checks."
-        ),
-    )
-
+async def _notify_live_candle_health(bot, subscribers: Set[int]) -> None:
+    """Report a sustained Yahoo candle-feed outage or recovery."""
+    snapshot = market_data.get_live_candle_health_snapshot()
     feed_status = snapshot.get("status")
     if feed_status == "unknown":
         return
@@ -626,15 +566,16 @@ async def _notify_twelve_data_health(bot, subscribers: Set[int]) -> None:
         await _notify_market_health_transition(
             bot,
             subscribers,
-            "twelve_data_candles",
+            "yahoo_candles",
             unavailable=True,
             warning_text=(
-                "⚠️ Fresh Twelve Data candles are currently unavailable. "
+                "⚠️ Yahoo Finance candles or the matching Swissquote quote "
+                "are currently unavailable or failed validation. "
                 "New-entry analysis will not use stale or simulated candles. "
                 "Open-trade price checks still use Swissquote."
             ),
             recovery_text=(
-                "✅ Fresh Twelve Data candles are available again and have "
+                "✅ Yahoo Finance candles are available again and have "
                 "passed the bot's existing validation checks."
             ),
         )
@@ -642,11 +583,11 @@ async def _notify_twelve_data_health(bot, subscribers: Set[int]) -> None:
         await _notify_market_health_transition(
             bot,
             subscribers,
-            "twelve_data_candles",
+            "yahoo_candles",
             unavailable=False,
             warning_text="",
             recovery_text=(
-                "✅ Fresh Twelve Data candles are available again and have "
+                "✅ Yahoo Finance candles are available again and have "
                 "passed the bot's existing validation checks."
             ),
         )
@@ -3542,7 +3483,7 @@ async def check_open_trades_fast(context: ContextTypes.DEFAULT_TYPE) -> None:
         for account_id in sorted(subscribers):
             _suppress_expired_lifecycle_notifications(account_id)
 
-        await _notify_twelve_data_health(bot, subscribers)
+        await _notify_live_candle_health(bot, subscribers)
 
         from src.market_hours import market_status
 
@@ -3716,7 +3657,7 @@ async def check_and_alert(context: ContextTypes.DEFAULT_TYPE) -> None:
         if not subscribers:
             logger.info("Alert scan: no subscribers.")
             return
-        await _notify_twelve_data_health(
+        await _notify_live_candle_health(
             context.application.bot, subscribers
         )
         from src.market_hours import market_status
@@ -3759,7 +3700,7 @@ async def check_and_alert(context: ContextTypes.DEFAULT_TYPE) -> None:
                 logger.error(
                     "Alert scan failed for account %s", account_id, exc_info=True
                 )
-        await _notify_twelve_data_health(
+        await _notify_live_candle_health(
             context.application.bot, subscribers
         )
 
