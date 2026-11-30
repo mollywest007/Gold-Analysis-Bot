@@ -5,7 +5,7 @@ import math
 import os
 import random
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, List, Tuple
 
 import aiohttp
@@ -56,7 +56,7 @@ TWELVE_DATA_GROUPS: Dict[str, Dict] = {
     "hour": {
         "interval": "1h",
         "outputsize": 1500,
-        "refresh_seconds": 18 * 60,
+        "refresh_seconds": 30 * 60,
         "bar_seconds": 60 * 60,
     },
     "day": {
@@ -90,7 +90,8 @@ TWELVE_DATA_TF_PARAMS: Dict[str, Dict] = {
     "W1":  {"group": "week", "step": 1},
     "MN1": {"group": "month", "step": 1},
 }
-TWELVE_DATA_DAILY_REQUEST_LIMIT = 790  # retain 10 requests below Basic's 800/day
+TWELVE_DATA_CREDIT_COST_PER_SYMBOL = 1
+TWELVE_DATA_DAILY_REQUEST_LIMIT = 760  # reserve 40 credits below Basic's 800/day
 TWELVE_DATA_MIN_REQUEST_INTERVAL = 12  # at most five requests/minute
 TWELVE_DATA_MAX_CANDLE_AGE_SECONDS = 210  # measured provider lag + cache cycle + scan tick
 TWELVE_DATA_MAX_SPOT_GAP = 8.0  # reject a candle feed materially off Swissquote
@@ -142,6 +143,15 @@ MAX_FUTURES_SPOT_DEVIATION = 100.0
 _ohlcv_cache: Dict[str, Tuple["OHLCVData", float]] = {}
 _twelve_data_cache: Dict[str, "OHLCVData"] = {}
 _twelve_data_request_lock = asyncio.Lock()
+_twelve_data_retry_at: Dict[str, float] = {}
+_twelve_data_failure_count: Dict[str, int] = {}
+_twelve_data_health = {
+    "status": "unknown",
+    "reason": "",
+    "group": None,
+    "updated_at": 0.0,
+    "utc_date": "",
+}
 _price_cache: Tuple[float, float] = (0.0, 0.0)   # (price, timestamp)
 _price_bbo_cache: Tuple[float, float, float] = (0.0, 0.0, 0.0)  # bid, ask, timestamp
 _price_source_cache = "unavailable"
@@ -551,8 +561,193 @@ def _parse_twelve_data_payload(
     )
 
 
-def _reserve_twelve_data_request(now: float = None) -> tuple[bool, str]:
-    """Persist a conservative daily API budget before making a provider call."""
+def twelve_data_request_groups(timeframes) -> tuple[str, ...]:
+    """Return the unique provider groups needed to analyze these timeframes."""
+    unknown = {str(timeframe) for timeframe in timeframes} - set(TWELVE_DATA_TF_PARAMS)
+    if unknown:
+        raise ValueError(
+            "No Twelve Data mapping for timeframe(s): "
+            + ", ".join(sorted(unknown))
+        )
+    return tuple(sorted({
+        TWELVE_DATA_TF_PARAMS[str(timeframe)]["group"]
+        for timeframe in timeframes
+    }))
+
+
+def estimate_twelve_data_credits(
+    timeframes, cached_groups=(), cached_timeframes=()
+) -> int:
+    """Estimate credits after both timeframe and shared-group cache hits."""
+    timeframes = tuple(str(timeframe) for timeframe in timeframes)
+    twelve_data_request_groups(timeframes)
+    cached_timeframes = {str(timeframe) for timeframe in cached_timeframes}
+    needed_groups = {
+        TWELVE_DATA_TF_PARAMS[timeframe]["group"]
+        for timeframe in timeframes
+        if timeframe not in cached_timeframes
+    }
+    return (
+        len(needed_groups - {str(group) for group in cached_groups})
+        * TWELVE_DATA_CREDIT_COST_PER_SYMBOL
+    )
+
+
+def get_twelve_data_usage_snapshot(now: float = None) -> dict:
+    """Read today's conservative request/credit count without exposing secrets."""
+    current_time = float(now if now is not None else time.time())
+    day = datetime.fromtimestamp(
+        current_time, tz=timezone.utc
+    ).date().isoformat()
+    try:
+        with open(TWELVE_DATA_USAGE_PATH, "r", encoding="utf-8") as state_file:
+            state = json.load(state_file)
+        if not isinstance(state, dict):
+            raise ValueError("usage state is invalid")
+    except FileNotFoundError:
+        state = {}
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {
+            "utc_date": day,
+            "requests_today": TWELVE_DATA_DAILY_REQUEST_LIMIT,
+            "requests_by_group": {},
+            "daily_limit": TWELVE_DATA_DAILY_REQUEST_LIMIT,
+            "remaining": 0,
+            "limit_reached": True,
+            "state_error": True,
+        }
+
+    if state.get("utc_date") != day:
+        requests_today = 0
+        requests_by_group = {}
+    else:
+        try:
+            requests_today = max(0, int(state.get("requests_today", 0)))
+            raw_by_group = state.get("requests_by_group", {})
+            requests_by_group = (
+                {
+                    str(group): max(0, int(count))
+                    for group, count in raw_by_group.items()
+                }
+                if isinstance(raw_by_group, dict)
+                else {}
+            )
+        except (TypeError, ValueError):
+            return {
+                "utc_date": day,
+                "requests_today": TWELVE_DATA_DAILY_REQUEST_LIMIT,
+                "requests_by_group": {},
+                "daily_limit": TWELVE_DATA_DAILY_REQUEST_LIMIT,
+                "remaining": 0,
+                "limit_reached": True,
+                "state_error": True,
+            }
+    return {
+        "utc_date": day,
+        "requests_today": requests_today,
+        "requests_by_group": requests_by_group,
+        "daily_limit": TWELVE_DATA_DAILY_REQUEST_LIMIT,
+        "remaining": max(0, TWELVE_DATA_DAILY_REQUEST_LIMIT - requests_today),
+        "limit_reached": requests_today >= TWELVE_DATA_DAILY_REQUEST_LIMIT,
+        "provider_quota_exhausted": (
+            state.get("provider_quota_exhausted_date") == day
+        ),
+        "state_error": False,
+    }
+
+
+def get_twelve_data_health_snapshot() -> dict:
+    """Expose the most recent candle-feed health without attempting a request."""
+    usage = get_twelve_data_usage_snapshot()
+    today = usage["utc_date"]
+    if usage["limit_reached"] or usage.get("provider_quota_exhausted"):
+        return {
+            **usage,
+            "status": "quota_exhausted",
+            "reason": (
+                "usage ledger unreadable"
+                if usage.get("state_error")
+                else "provider reported exhausted credits"
+                if usage.get("provider_quota_exhausted")
+                else "daily request budget reached"
+            ),
+            "group": None,
+            "updated_at": time.time(),
+        }
+    if _twelve_data_health.get("utc_date") != today:
+        return {
+            **usage,
+            "status": "unknown",
+            "reason": "",
+            "group": None,
+            "updated_at": 0.0,
+        }
+    return {**usage, **_twelve_data_health}
+
+
+def _set_twelve_data_health(
+    status: str, group: str | None = None, reason: str = ""
+) -> None:
+    _twelve_data_health.update({
+        "status": str(status),
+        "reason": str(reason),
+        "group": group,
+        "updated_at": time.time(),
+        "utc_date": datetime.now(timezone.utc).date().isoformat(),
+    })
+
+
+def _mark_twelve_data_provider_quota_exhausted(day: str) -> None:
+    """Persist a provider-reported daily quota failure across bot restarts."""
+    try:
+        with open(TWELVE_DATA_USAGE_PATH, "r", encoding="utf-8") as state_file:
+            state = json.load(state_file)
+        if not isinstance(state, dict):
+            state = {}
+    except (OSError, json.JSONDecodeError):
+        state = {}
+    if state.get("utc_date") != day:
+        state = {
+            "utc_date": day,
+            "requests_today": 0,
+            "last_request_at": 0.0,
+            "requests_by_group": {},
+        }
+    state["provider_quota_exhausted_date"] = day
+    temporary_path = f"{TWELVE_DATA_USAGE_PATH}.tmp"
+    try:
+        os.makedirs(os.path.dirname(TWELVE_DATA_USAGE_PATH), exist_ok=True)
+        with open(temporary_path, "w", encoding="utf-8") as state_file:
+            json.dump(state, state_file)
+        os.replace(temporary_path, TWELVE_DATA_USAGE_PATH)
+    except OSError:
+        try:
+            os.remove(temporary_path)
+        except OSError:
+            pass
+        logger.error("Could not persist Twelve Data quota status; failing closed.")
+
+
+def _twelve_data_cache_is_fresh_enough(
+    group: str, data: Optional["OHLCVData"], now: float
+) -> bool:
+    """Reuse an expired group cache only while its source bars remain usable."""
+    if data is None or not data.timestamps:
+        return False
+    config = TWELVE_DATA_GROUPS[group]
+    newest_bar_end = data.timestamps[-1] + config["bar_seconds"]
+    maximum_age = (
+        TWELVE_DATA_MAX_CANDLE_AGE_SECONDS
+        if group == "minute"
+        else 2 * config["bar_seconds"]
+    )
+    return now - newest_bar_end <= maximum_age
+
+
+def _reserve_twelve_data_request(
+    now: float = None, group: str = "unknown"
+) -> tuple[bool, str]:
+    """Persist a conservative one-credit-per-symbol budget before requesting."""
     current_time = float(now if now is not None else time.time())
     day = datetime.fromtimestamp(current_time, tz=timezone.utc).date().isoformat()
     try:
@@ -568,22 +763,44 @@ def _reserve_twelve_data_request(now: float = None) -> tuple[bool, str]:
     if state.get("utc_date") != day:
         requests_today = 0
         last_request_at = 0.0
+        requests_by_group = {}
     else:
         try:
             requests_today = max(0, int(state.get("requests_today", 0)))
             last_request_at = max(0.0, float(state.get("last_request_at", 0.0)))
+            raw_by_group = state.get("requests_by_group", {})
+            requests_by_group = (
+                {
+                    str(name): max(0, int(count))
+                    for name, count in raw_by_group.items()
+                }
+                if isinstance(raw_by_group, dict)
+                else {}
+            )
         except (TypeError, ValueError):
             return False, "usage state is invalid"
 
-    if requests_today >= TWELVE_DATA_DAILY_REQUEST_LIMIT:
+    if state.get("utc_date") != day:
+        requests_by_group = {}
+
+    if (
+        state.get("provider_quota_exhausted_date") == day
+        or requests_today >= TWELVE_DATA_DAILY_REQUEST_LIMIT
+    ):
         return False, "daily safety limit reached"
     if current_time - last_request_at < TWELVE_DATA_MIN_REQUEST_INTERVAL:
         return False, "provider request interval not reached"
 
     updated = {
+        **state,
         "utc_date": day,
-        "requests_today": requests_today + 1,
+        "requests_today": requests_today + TWELVE_DATA_CREDIT_COST_PER_SYMBOL,
         "last_request_at": current_time,
+        "requests_by_group": {
+            **requests_by_group,
+            str(group): requests_by_group.get(str(group), 0)
+            + TWELVE_DATA_CREDIT_COST_PER_SYMBOL,
+        },
     }
     temporary_path = f"{TWELVE_DATA_USAGE_PATH}.tmp"
     try:
@@ -610,25 +827,71 @@ async def _fetch_twelve_data_group(group: str) -> Optional["OHLCVData"]:
     cached = _twelve_data_cache.get(group)
     if cached and now - cached.fetched_at < config["refresh_seconds"]:
         return cached
+    if now < _twelve_data_retry_at.get(group, 0.0):
+        return cached if _twelve_data_cache_is_fresh_enough(group, cached, now) else None
 
     async with _twelve_data_request_lock:
         now = time.time()
         cached = _twelve_data_cache.get(group)
         if cached and now - cached.fetched_at < config["refresh_seconds"]:
             return cached
+        if now < _twelve_data_retry_at.get(group, 0.0):
+            return (
+                cached
+                if _twelve_data_cache_is_fresh_enough(group, cached, now)
+                else None
+            )
 
         api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
         if not api_key:
             logger.warning("Twelve Data API key is unavailable; candle fetch skipped.")
+            _set_twelve_data_health(
+                "unavailable", group, "API key is not configured"
+            )
+            _twelve_data_retry_at[group] = now + 60
             return None
 
-        reserved, reason = _reserve_twelve_data_request(now)
+        reserved, reason = _reserve_twelve_data_request(now, group=group)
         if not reserved:
             if reason == "daily safety limit reached":
-                logger.warning("Twelve Data daily safety limit reached; failing closed.")
-            elif reason != "provider request interval not reached":
+                already_limited = (
+                    _twelve_data_health.get("status") == "quota_exhausted"
+                    and _twelve_data_health.get("utc_date")
+                    == datetime.now(timezone.utc).date().isoformat()
+                )
+                _set_twelve_data_health(
+                    "quota_exhausted", group, "bot daily request guard reached"
+                )
+                if not already_limited:
+                    logger.warning(
+                        "Twelve Data daily safety limit reached; reusing only fresh "
+                        "cached candles and failing closed when they expire."
+                    )
+            elif reason == "provider request interval not reached":
+                try:
+                    with open(TWELVE_DATA_USAGE_PATH, "r", encoding="utf-8") as f:
+                        last_request_at = float(json.load(f).get("last_request_at", 0))
+                    _twelve_data_retry_at[group] = max(
+                        now + 0.5,
+                        last_request_at + TWELVE_DATA_MIN_REQUEST_INTERVAL,
+                    )
+                except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                    _twelve_data_retry_at[group] = now + 5
+                if _twelve_data_cache_is_fresh_enough(group, cached, now):
+                    return cached
+                _set_twelve_data_health(
+                    "temporarily_unavailable", group, "local request pacing"
+                )
+            else:
+                _set_twelve_data_health(
+                    "quota_exhausted", group, "request budget state is unavailable"
+                )
                 logger.error("Twelve Data request blocked: %s.", reason)
-            return None
+            return (
+                cached
+                if _twelve_data_cache_is_fresh_enough(group, cached, now)
+                else None
+            )
 
         params = {
             "symbol": "XAU/USD",
@@ -646,12 +909,61 @@ async def _fetch_twelve_data_group(group: str) -> Optional["OHLCVData"]:
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as response:
                     if response.status != 200:
+                        try:
+                            error_payload = await response.json(content_type=None)
+                        except Exception:
+                            error_payload = {}
+                        error_message = (
+                            str(error_payload.get("message", "")).lower()
+                            if isinstance(error_payload, dict)
+                            else ""
+                        )
+                        looks_like_quota = any(
+                            marker in error_message
+                            for marker in ("credit", "daily limit", "quota exhausted")
+                        )
+                        if looks_like_quota:
+                            today = datetime.now(timezone.utc).date().isoformat()
+                            _mark_twelve_data_provider_quota_exhausted(today)
+                            _set_twelve_data_health(
+                                "quota_exhausted",
+                                group,
+                                "provider reported exhausted credits",
+                            )
+                            tomorrow = datetime.now(timezone.utc).date() + timedelta(days=1)
+                            _twelve_data_retry_at[group] = datetime.combine(
+                                tomorrow, datetime.min.time(), tzinfo=timezone.utc
+                            ).timestamp()
+                        else:
+                            _set_twelve_data_health(
+                                "temporarily_unavailable",
+                                group,
+                                f"provider HTTP {response.status}",
+                            )
+                            _twelve_data_failure_count[group] = (
+                                _twelve_data_failure_count.get(group, 0) + 1
+                            )
+                            delay = min(
+                                300,
+                                30 * (2 ** min(
+                                    _twelve_data_failure_count[group] - 1, 4
+                                )),
+                            )
+                            if response.status == 429:
+                                delay = max(delay, 60)
+                            _twelve_data_retry_at[group] = time.time() + delay
                         logger.warning(
                             "Twelve Data returned HTTP %s for %s candles.",
                             response.status,
                             group,
                         )
-                        return None
+                        return (
+                            cached
+                            if _twelve_data_cache_is_fresh_enough(
+                                group, cached, time.time()
+                            )
+                            else None
+                        )
                     payload = await response.json(content_type=None)
         except Exception as error:
             # Do not log the exception text: HTTP errors can include the API
@@ -661,19 +973,83 @@ async def _fetch_twelve_data_group(group: str) -> Optional["OHLCVData"]:
                 group,
                 type(error).__name__,
             )
-            return None
+            _set_twelve_data_health(
+                "temporarily_unavailable", group, "provider request failed"
+            )
+            _twelve_data_failure_count[group] = (
+                _twelve_data_failure_count.get(group, 0) + 1
+            )
+            delay = min(
+                300,
+                30 * (2 ** min(_twelve_data_failure_count[group] - 1, 4)),
+            )
+            _twelve_data_retry_at[group] = time.time() + delay
+            return (
+                cached
+                if _twelve_data_cache_is_fresh_enough(group, cached, time.time())
+                else None
+            )
 
-        data = _parse_twelve_data_payload(payload, group, fetched_at=time.time())
+        try:
+            data = _parse_twelve_data_payload(payload, group, fetched_at=time.time())
+        except Exception as error:
+            logger.warning(
+                "Twelve Data payload parsing failed for %s (%s).",
+                group,
+                type(error).__name__,
+            )
+            data = None
         if data is None:
             error_code = payload.get("code") if isinstance(payload, dict) else None
+            error_message = (
+                str(payload.get("message", "")).lower()
+                if isinstance(payload, dict)
+                else ""
+            )
+            looks_like_quota = (
+                any(
+                    marker in error_message
+                    for marker in ("credit", "daily limit", "quota exhausted")
+                )
+            )
+            if looks_like_quota:
+                today = datetime.now(timezone.utc).date().isoformat()
+                _mark_twelve_data_provider_quota_exhausted(today)
+                _set_twelve_data_health(
+                    "quota_exhausted",
+                    group,
+                    "provider reported exhausted credits",
+                )
+                tomorrow = datetime.now(timezone.utc).date() + timedelta(days=1)
+                _twelve_data_retry_at[group] = datetime.combine(
+                    tomorrow, datetime.min.time(), tzinfo=timezone.utc
+                ).timestamp()
+            else:
+                _set_twelve_data_health(
+                    "temporarily_unavailable", group, "invalid provider response"
+                )
+                _twelve_data_failure_count[group] = (
+                    _twelve_data_failure_count.get(group, 0) + 1
+                )
+                delay = min(
+                    300,
+                    30 * (2 ** min(_twelve_data_failure_count[group] - 1, 4)),
+                )
+                _twelve_data_retry_at[group] = time.time() + delay
             logger.warning(
                 "Twelve Data returned invalid XAU/USD %s candles (code=%s).",
                 group,
                 error_code,
             )
-            return None
+            return (
+                cached
+                if _twelve_data_cache_is_fresh_enough(group, cached, time.time())
+                else None
+            )
 
         _twelve_data_cache[group] = data
+        _twelve_data_retry_at.pop(group, None)
+        _twelve_data_failure_count.pop(group, None)
         latest_bar_open = data.timestamps[-1] if data.timestamps else None
         latest_bar_open_age = (
             max(0.0, time.time() - latest_bar_open)
@@ -720,6 +1096,9 @@ async def _fetch_ohlcv_raw(
     params = TWELVE_DATA_TF_PARAMS.get(timeframe)
     if not params:
         logger.warning("No Twelve Data candle mapping for %s.", timeframe)
+        _set_twelve_data_health(
+            "unavailable", None, f"no candle mapping for {timeframe}"
+        )
         return None
 
     group = params["group"]
@@ -731,6 +1110,9 @@ async def _fetch_ohlcv_raw(
         newest_bar_end = base.timestamps[-1] + TWELVE_DATA_GROUPS[group]["bar_seconds"]
         source_age = time.time() - newest_bar_end
         if source_age > TWELVE_DATA_MAX_CANDLE_AGE_SECONDS:
+            _set_twelve_data_health(
+                "unavailable", group, f"candles stale by {source_age:.0f}s"
+            )
             logger.warning(
                 "[%s] Twelve Data candles are stale by %.0fs; failing closed.",
                 timeframe,
@@ -761,6 +1143,9 @@ async def _fetch_ohlcv_raw(
         )
 
     if len(data) < MIN_CANDLES or len(data.timestamps) != len(data):
+        _set_twelve_data_health(
+            "unavailable", group, f"insufficient complete {timeframe} candles"
+        )
         logger.warning(
             "Twelve Data has insufficient complete %s candles (%d).",
             timeframe,
@@ -770,6 +1155,9 @@ async def _fetch_ohlcv_raw(
 
     spot = await get_gold_price()
     if spot <= 0:
+        _set_twelve_data_health(
+            "unavailable", group, "Swissquote quote unavailable"
+        )
         logger.warning("[%s] Swissquote unavailable; Twelve Data candles withheld.", timeframe)
         return None
 
@@ -777,6 +1165,9 @@ async def _fetch_ohlcv_raw(
         group == "minute"
         and abs(float(base.closes[-1]) - spot) > TWELVE_DATA_MAX_SPOT_GAP
     ):
+        _set_twelve_data_health(
+            "unavailable", group, "Swissquote/candle price mismatch"
+        )
         logger.warning(
             "[%s] Twelve Data and Swissquote differ by %.2f; candles withheld.",
             timeframe,
@@ -788,6 +1179,7 @@ async def _fetch_ohlcv_raw(
     data.price_source = "spot"
     data.candle_source = TWELVE_DATA_CANDLE_SOURCE
     data.symbol = "XAU/USD"
+    _set_twelve_data_health("available", group)
     return data
 
 

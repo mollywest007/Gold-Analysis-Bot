@@ -10,7 +10,7 @@ from typing import Set, Dict, Optional
 from telegram import InputFile
 from telegram.ext import ContextTypes
 
-from src.analysis import analyze
+from src.analysis import analyze, market_data
 from src.analysis.market_data import (
     fetch_ohlcv,
     get_cached_gold_quote,
@@ -37,6 +37,11 @@ _PROCESS_STARTED_AT = time.time()
 _STARTUP_EXIT_RECOVERY_SECONDS = 5 * 60
 
 DATA_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "users.json")
+MARKET_HEALTH_STATE_PATH = os.path.join(
+    os.path.dirname(__file__), "..", "data", "market_health_notifications.json"
+)
+_market_health_notification_lock = asyncio.Lock()
+_MARKET_HEALTH_RETRY_SECONDS = 60
 
 # Tracks the last fired direction per timeframe — persisted to disk.
 # Structure: { "H1": "SELL", "M15": "BUY", ... }
@@ -471,6 +476,200 @@ def _load() -> Set[int]:
             return set(json.load(f).get("subscribers", []))
     except (FileNotFoundError, json.JSONDecodeError):
         return set()
+
+
+def _load_market_health_state() -> dict:
+    try:
+        with open(MARKET_HEALTH_STATE_PATH, "r", encoding="utf-8") as state_file:
+            state = json.load(state_file)
+        return state if isinstance(state, dict) else {"chats": {}}
+    except (OSError, json.JSONDecodeError):
+        return {"chats": {}}
+
+
+def _save_market_health_state(state: dict) -> None:
+    temporary_path = f"{MARKET_HEALTH_STATE_PATH}.tmp"
+    try:
+        os.makedirs(os.path.dirname(MARKET_HEALTH_STATE_PATH), exist_ok=True)
+        with open(temporary_path, "w", encoding="utf-8") as state_file:
+            json.dump(state, state_file)
+        os.replace(temporary_path, MARKET_HEALTH_STATE_PATH)
+    except OSError as error:
+        try:
+            os.remove(temporary_path)
+        except OSError:
+            pass
+        logger.warning(
+            "Could not save market-data alert state (%s).", type(error).__name__
+        )
+
+
+async def _notify_market_health_transition(
+    bot,
+    subscribers: Set[int],
+    key: str,
+    *,
+    unavailable: bool,
+    warning_text: str,
+    recovery_text: str,
+) -> None:
+    """Send one health warning/recovery per chat and outage transition."""
+    desired_state = "unavailable" if unavailable else "available"
+    async with _market_health_notification_lock:
+        payload = _load_market_health_state()
+        chats = payload.setdefault("chats", {})
+        if not isinstance(chats, dict):
+            chats = payload["chats"] = {}
+        for chat_id in sorted(subscribers):
+            chat_key = str(chat_id)
+            chat_state = chats.setdefault(chat_key, {})
+            if not isinstance(chat_state, dict):
+                chat_state = chats[chat_key] = {}
+            previous_state = chat_state.get(key)
+            if previous_state == desired_state:
+                continue
+            if not unavailable and previous_state != "unavailable":
+                chat_state[key] = "available"
+                _save_market_health_state(payload)
+                continue
+            last_attempt = float(chat_state.get(f"{key}_last_attempt", 0) or 0)
+            if time.time() - last_attempt < _MARKET_HEALTH_RETRY_SECONDS:
+                continue
+            try:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=warning_text if unavailable else recovery_text,
+                )
+            except Exception as error:
+                chat_state[f"{key}_last_attempt"] = time.time()
+                _save_market_health_state(payload)
+                logger.warning(
+                    "Market-data health alert delivery failed (%s).",
+                    type(error).__name__,
+                )
+                continue
+            chat_state[key] = desired_state
+            chat_state.pop(f"{key}_last_attempt", None)
+            _save_market_health_state(payload)
+
+
+async def _notify_twelve_data_health(bot, subscribers: Set[int]) -> None:
+    """Report exhausted quota or a sustained candle-feed outage once per event."""
+    snapshot = market_data.get_twelve_data_health_snapshot()
+    if snapshot["status"] == "quota_exhausted":
+        if snapshot.get("provider_quota_exhausted"):
+            details = (
+                "Twelve Data reported that its available daily credits are "
+                "exhausted, so the bot has stopped retrying this feed for today."
+            )
+        elif snapshot.get("state_error"):
+            details = (
+                "The local usage ledger could not be read safely, so the bot "
+                "has stopped Twelve Data requests rather than risk exceeding "
+                "the free quota."
+            )
+        else:
+            details = (
+                f"The bot's safety cap is reached "
+                f"({snapshot['requests_today']}/{snapshot['daily_limit']} "
+                "requests; the free plan allows 800/day)."
+            )
+        by_group = snapshot.get("requests_by_group", {})
+        if by_group:
+            breakdown = ", ".join(
+                f"{name}: {count}"
+                for name, count in sorted(by_group.items())
+            )
+            details += f"\nToday's reserved requests by candle group: {breakdown}."
+        warning = (
+            f"⚠️ Twelve Data candle requests are paused. {details}\n"
+            "Fresh cached candles may be reused only while they pass the "
+            "existing freshness checks; once stale, new-entry analysis fails "
+            "closed until the UTC daily reset. Open-trade price checks continue "
+            "independently through Swissquote. If that live quote is unavailable, "
+            "you will receive a separate warning."
+        )
+        await _notify_market_health_transition(
+            bot,
+            subscribers,
+            "twelve_data_quota",
+            unavailable=True,
+            warning_text=warning,
+            recovery_text=(
+                "✅ Twelve Data's daily request budget is available again. "
+                "Candle analysis resumes only after fresh data passes the "
+                "existing validation checks."
+            ),
+        )
+        return
+
+    await _notify_market_health_transition(
+        bot,
+        subscribers,
+        "twelve_data_quota",
+        unavailable=False,
+        warning_text="",
+        recovery_text=(
+            "✅ Twelve Data's daily request budget is available again. "
+            "Candle analysis resumes only after fresh data passes the "
+            "existing validation checks."
+        ),
+    )
+
+    feed_status = snapshot.get("status")
+    if feed_status == "unknown":
+        return
+    if feed_status in {"unavailable", "temporarily_unavailable"}:
+        age = max(0.0, time.time() - float(snapshot.get("updated_at", 0) or 0))
+        if age < 30:
+            return
+        await _notify_market_health_transition(
+            bot,
+            subscribers,
+            "twelve_data_candles",
+            unavailable=True,
+            warning_text=(
+                "⚠️ Fresh Twelve Data candles are currently unavailable. "
+                "New-entry analysis will not use stale or simulated candles. "
+                "Open-trade price checks still use Swissquote."
+            ),
+            recovery_text=(
+                "✅ Fresh Twelve Data candles are available again and have "
+                "passed the bot's existing validation checks."
+            ),
+        )
+    elif feed_status == "available":
+        await _notify_market_health_transition(
+            bot,
+            subscribers,
+            "twelve_data_candles",
+            unavailable=False,
+            warning_text="",
+            recovery_text=(
+                "✅ Fresh Twelve Data candles are available again and have "
+                "passed the bot's existing validation checks."
+            ),
+        )
+
+
+async def _notify_spot_quote_health(
+    bot, subscribers: Set[int], *, available: bool
+) -> None:
+    await _notify_market_health_transition(
+        bot,
+        subscribers,
+        "swissquote_live_price",
+        unavailable=not available,
+        warning_text=(
+            "⚠️ Fresh Swissquote XAU/USD price data is unavailable. The bot "
+            "will not use a stale quote for open-trade checks or new entry "
+            "decisions. Open-trade TP/SL checks resume when a fresh quote returns."
+        ),
+        recovery_text=(
+            "✅ Fresh Swissquote XAU/USD price data is available again. "
+            "Live open-trade checks have resumed."
+        ),
+    )
 
 
 def _load_disabled() -> Set[int]:
@@ -3343,6 +3542,8 @@ async def check_open_trades_fast(context: ContextTypes.DEFAULT_TYPE) -> None:
         for account_id in sorted(subscribers):
             _suppress_expired_lifecycle_notifications(account_id)
 
+        await _notify_twelve_data_health(bot, subscribers)
+
         from src.market_hours import market_status
 
         if not market_status()["is_open"]:
@@ -3363,10 +3564,19 @@ async def check_open_trades_fast(context: ContextTypes.DEFAULT_TYPE) -> None:
             )
         except Exception as error:
             logger.warning("Fast exit scan could not fetch spot price: %s", error)
+            await _notify_spot_quote_health(
+                bot, subscribers, available=False
+            )
             return
         if current_price <= 0:
             logger.warning("Fast exit scan skipped — live spot unavailable.")
+            await _notify_spot_quote_health(
+                bot, subscribers, available=False
+            )
             return
+        await _notify_spot_quote_health(
+            bot, subscribers, available=True
+        )
         exit_quote = get_cached_gold_quote(current_price)
 
         for account_id in sorted(subscribers):
@@ -3506,6 +3716,9 @@ async def check_and_alert(context: ContextTypes.DEFAULT_TYPE) -> None:
         if not subscribers:
             logger.info("Alert scan: no subscribers.")
             return
+        await _notify_twelve_data_health(
+            context.application.bot, subscribers
+        )
         from src.market_hours import market_status
         global _prev_market_open, _open_notif_sent_at, _close_notif_sent_at
         status = market_status()
@@ -3546,6 +3759,9 @@ async def check_and_alert(context: ContextTypes.DEFAULT_TYPE) -> None:
                 logger.error(
                     "Alert scan failed for account %s", account_id, exc_info=True
                 )
+        await _notify_twelve_data_health(
+            context.application.bot, subscribers
+        )
 
 
 def _determine_htf_bias(analyses: list, timeframes: list) -> str:

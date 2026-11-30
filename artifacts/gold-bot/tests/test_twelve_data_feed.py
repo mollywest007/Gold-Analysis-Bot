@@ -1,4 +1,5 @@
 """Tests for the verified, quota-limited live XAU/USD candle feed."""
+import asyncio
 import json
 import math
 import os
@@ -28,10 +29,28 @@ class TwelveDataFeedTests(unittest.IsolatedAsyncioTestCase):
         self.usage_path_patch.start()
         self.original_cache = dict(market_data._twelve_data_cache)
         market_data._twelve_data_cache.clear()
+        self.original_health = dict(market_data._twelve_data_health)
+        self.original_retry_at = dict(market_data._twelve_data_retry_at)
+        self.original_failure_count = dict(market_data._twelve_data_failure_count)
+        market_data._twelve_data_health.update({
+            "status": "unknown",
+            "reason": "",
+            "group": None,
+            "updated_at": 0.0,
+            "utc_date": "",
+        })
+        market_data._twelve_data_retry_at.clear()
+        market_data._twelve_data_failure_count.clear()
 
     def tearDown(self):
         market_data._twelve_data_cache.clear()
         market_data._twelve_data_cache.update(self.original_cache)
+        market_data._twelve_data_health.clear()
+        market_data._twelve_data_health.update(self.original_health)
+        market_data._twelve_data_retry_at.clear()
+        market_data._twelve_data_retry_at.update(self.original_retry_at)
+        market_data._twelve_data_failure_count.clear()
+        market_data._twelve_data_failure_count.update(self.original_failure_count)
         self.usage_path_patch.stop()
         self.temp_dir.cleanup()
 
@@ -43,13 +62,38 @@ class TwelveDataFeedTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(market_data.TWELVE_DATA_GROUPS["minute"]["outputsize"], 5000)
         self.assertEqual(market_data.TWELVE_DATA_GROUPS["hour"]["outputsize"], 1500)
-        self.assertLessEqual(
-            daily_calls, market_data.TWELVE_DATA_DAILY_REQUEST_LIMIT
-        )
+        self.assertEqual(daily_calls, 749)
+        self.assertLessEqual(daily_calls, market_data.TWELVE_DATA_DAILY_REQUEST_LIMIT)
         self.assertLess(market_data.TWELVE_DATA_DAILY_REQUEST_LIMIT, 800)
         self.assertLessEqual(
             75 + market_data.TWELVE_DATA_GROUPS["minute"]["refresh_seconds"] + 5,
             market_data.TWELVE_DATA_MAX_CANDLE_AGE_SECONDS,
+        )
+
+    def test_scan_credit_estimate_counts_unique_uncached_groups(self):
+        self.assertEqual(
+            market_data.estimate_twelve_data_credits(["M30", "M15", "M3"]),
+            1,
+        )
+        self.assertEqual(
+            market_data.estimate_twelve_data_credits(
+                ["M30", "M15", "M3"], cached_groups={"minute"}
+            ),
+            0,
+        )
+        self.assertEqual(
+            market_data.estimate_twelve_data_credits(
+                ["M30", "M15", "M3"], cached_timeframes={"M30", "M15", "M3"}
+            ),
+            0,
+        )
+        self.assertEqual(
+            market_data.estimate_twelve_data_credits(["H4", "H1", "D1"]),
+            3,
+        )
+        self.assertEqual(
+            market_data.twelve_data_request_groups(["MN1", "W1", "D1"]),
+            ("day", "month", "week"),
         )
 
     @staticmethod
@@ -234,22 +278,67 @@ class TwelveDataFeedTests(unittest.IsolatedAsyncioTestCase):
     def test_quota_reservation_is_persisted_and_fails_closed(self):
         now = 1_800_000_000.0
         with patch.object(market_data, "TWELVE_DATA_DAILY_REQUEST_LIMIT", 2):
-            self.assertEqual(market_data._reserve_twelve_data_request(now), (True, ""))
             self.assertEqual(
-                market_data._reserve_twelve_data_request(now + 5),
+                market_data._reserve_twelve_data_request(now, group="minute"),
+                (True, ""),
+            )
+            self.assertEqual(
+                market_data._reserve_twelve_data_request(
+                    now + 5, group="minute"
+                ),
                 (False, "provider request interval not reached"),
             )
             self.assertEqual(
-                market_data._reserve_twelve_data_request(now + 12), (True, "")
+                market_data._reserve_twelve_data_request(
+                    now + 12, group="minute"
+                ),
+                (True, ""),
             )
             self.assertEqual(
-                market_data._reserve_twelve_data_request(now + 24),
+                market_data._reserve_twelve_data_request(
+                    now + 24, group="minute"
+                ),
                 (False, "daily safety limit reached"),
             )
 
         with open(market_data.TWELVE_DATA_USAGE_PATH, encoding="utf-8") as state_file:
             state = json.load(state_file)
         self.assertEqual(state["requests_today"], 2)
+        self.assertEqual(state["requests_by_group"], {"minute": 2})
+
+    def test_provider_reported_quota_is_persisted_and_blocks_new_requests(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        market_data._mark_twelve_data_provider_quota_exhausted(today)
+
+        snapshot = market_data.get_twelve_data_usage_snapshot()
+        self.assertTrue(snapshot["provider_quota_exhausted"])
+        self.assertEqual(
+            market_data._reserve_twelve_data_request(time.time() + 20),
+            (False, "daily safety limit reached"),
+        )
+
+    async def test_quota_guard_reuses_only_still_fresh_cached_group(self):
+        now = time.time()
+        cached = market_data._parse_twelve_data_payload(
+            self._payload(now=now), "minute", fetched_at=now - 200
+        )
+        market_data._twelve_data_cache["minute"] = cached
+        market_data._twelve_data_health["utc_date"] = datetime.now(
+            timezone.utc
+        ).date().isoformat()
+        with patch.dict(os.environ, {"TWELVE_DATA_API_KEY": "present"}), patch.object(
+            market_data,
+            "_reserve_twelve_data_request",
+            return_value=(False, "daily safety limit reached"),
+        ) as reserve:
+            result = await market_data._fetch_twelve_data_group("minute")
+
+        self.assertIs(result, cached)
+        reserve.assert_called_once()
+        self.assertEqual(
+            market_data.get_twelve_data_health_snapshot()["status"],
+            "quota_exhausted",
+        )
 
     async def test_intraday_series_is_shared_and_api_key_stays_out_of_logs(self):
         now = time.time()
@@ -291,10 +380,14 @@ class TwelveDataFeedTests(unittest.IsolatedAsyncioTestCase):
             "_reserve_twelve_data_request",
             return_value=(True, ""),
         ), self.assertLogs("src.analysis.market_data", level="INFO") as logs:
-            first = await market_data._fetch_twelve_data_group("minute")
-            second = await market_data._fetch_twelve_data_group("minute")
+            first, second, third = await asyncio.gather(
+                market_data._fetch_twelve_data_group("minute"),
+                market_data._fetch_twelve_data_group("minute"),
+                market_data._fetch_twelve_data_group("minute"),
+            )
 
         self.assertIs(first, second)
+        self.assertIs(first, third)
         self.assertEqual(session.calls, 1)
         self.assertRegex(
             "\n".join(logs.output),
@@ -321,10 +414,15 @@ class TwelveDataFeedTests(unittest.IsolatedAsyncioTestCase):
             market_data,
             "_reserve_twelve_data_request",
             return_value=(True, ""),
-        ), self.assertLogs("src.analysis.market_data", level="WARNING") as logs:
+        ) as reserve, self.assertLogs(
+            "src.analysis.market_data", level="WARNING"
+        ) as logs:
             result = await market_data._fetch_twelve_data_group("minute")
+            retry_result = await market_data._fetch_twelve_data_group("minute")
 
         self.assertIsNone(result)
+        self.assertIsNone(retry_result)
+        reserve.assert_called_once()
         self.assertNotIn(key, "\n".join(logs.output))
 
     def test_direct_spot_candles_are_valid_for_entry_and_exit_checks(self):

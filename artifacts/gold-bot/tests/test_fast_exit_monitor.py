@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -10,6 +11,19 @@ from src import alerts
 
 
 class FastExitMonitorTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.health_path_patch = patch.object(
+            alerts,
+            "MARKET_HEALTH_STATE_PATH",
+            os.path.join(self.temp_dir.name, "health.json"),
+        )
+        self.health_path_patch.start()
+
+    def tearDown(self):
+        self.health_path_patch.stop()
+        self.temp_dir.cleanup()
+
     async def test_pending_lifecycle_notice_retries_without_a_live_quote(self):
         bot = AsyncMock()
         context = SimpleNamespace(application=SimpleNamespace(bot=bot))
@@ -108,6 +122,47 @@ class FastExitMonitorTests(unittest.IsolatedAsyncioTestCase):
             symbol="XAU/USD",
             price_source="spot",
         )
+
+    async def test_live_quote_outage_alerts_once_and_sends_recovery(self):
+        bot = AsyncMock()
+
+        await alerts._notify_spot_quote_health(bot, {123}, available=False)
+        await alerts._notify_spot_quote_health(bot, {123}, available=False)
+        await alerts._notify_spot_quote_health(bot, {123}, available=True)
+
+        self.assertEqual(bot.send_message.await_count, 2)
+        self.assertIn(
+            "Fresh Swissquote",
+            bot.send_message.await_args_list[0].kwargs["text"],
+        )
+        self.assertIn(
+            "available again",
+            bot.send_message.await_args_list[1].kwargs["text"],
+        )
+
+    async def test_daily_quota_notice_is_deduplicated(self):
+        bot = AsyncMock()
+        snapshot = {
+            "status": "quota_exhausted",
+            "requests_today": 760,
+            "daily_limit": 760,
+            "requests_by_group": {"minute": 675, "hour": 48, "day": 24},
+            "provider_quota_exhausted": False,
+            "state_error": False,
+        }
+
+        with patch.object(
+            alerts.market_data,
+            "get_twelve_data_health_snapshot",
+            return_value=snapshot,
+        ):
+            await alerts._notify_twelve_data_health(bot, {123})
+            await alerts._notify_twelve_data_health(bot, {123})
+
+        self.assertEqual(bot.send_message.await_count, 1)
+        text = bot.send_message.await_args.kwargs["text"]
+        self.assertIn("760/760", text)
+        self.assertIn("Open-trade price checks continue", text)
 
 
 if __name__ == "__main__":
