@@ -37,56 +37,14 @@ TF_PARAMS: Dict[str, Dict] = {
     "MN1": {"interval": "1mo", "range": "10y"},
 }
 
-# Twelve Data and SiftingIO implementations are retained for isolated tests and
-# rollback reference only; live scans do not call either provider.
-TWELVE_DATA_URL = "https://api.twelvedata.com/time_series"
-VERIFIED_SPOT_CANDLE_SOURCES = frozenset({
-    "spot_normalized_futures",
-})
-TWELVE_DATA_GROUPS: Dict[str, Dict] = {
-    "minute": {
-        "interval": "1min",
-        "outputsize": 5000,
-        "refresh_seconds": 128,
-        "bar_seconds": 60,
-    },
-    "hour": {
-        "interval": "1h",
-        "outputsize": 1500,
-        "refresh_seconds": 18 * 60,
-        "bar_seconds": 60 * 60,
-    },
-    "day": {
-        "interval": "1day",
-        "outputsize": 365,
-        "refresh_seconds": 60 * 60,
-        "bar_seconds": 24 * 60 * 60,
-    },
-    "week": {
-        "interval": "1week",
-        "outputsize": 260,
-        "refresh_seconds": 24 * 60 * 60,
-        "bar_seconds": 7 * 24 * 60 * 60,
-    },
-    "month": {
-        "interval": "1month",
-        "outputsize": 120,
-        "refresh_seconds": 24 * 60 * 60,
-        "bar_seconds": 31 * 24 * 60 * 60,
-    },
-}
-TWELVE_DATA_TF_PARAMS: Dict[str, Dict] = {
-    "M1":  {"group": "minute", "step": 1},
-    "M3":  {"group": "minute", "step": 3},
-    "M5":  {"group": "minute", "step": 5},
-    "M15": {"group": "minute", "step": 15},
-    "M30": {"group": "minute", "step": 30},
-    "H1":  {"group": "minute", "step": 60},
-    "H4":  {"group": "hour", "step": 4},
-    "D1":  {"group": "day", "step": 1},
-    "W1":  {"group": "week", "step": 1},
-    "MN1": {"group": "month", "step": 1},
-}
+# Legacy Twelve Data helpers have no configured groups and are not reachable
+# from the live fetch path.
+# The former provider URL is intentionally unset. Its legacy parser/helpers
+# below are hard-disabled and cannot make live or direct requests.
+TWELVE_DATA_URL = None
+VERIFIED_SPOT_CANDLE_SOURCES = frozenset({"spot_normalized_futures"})
+TWELVE_DATA_GROUPS: Dict[str, Dict] = {}
+TWELVE_DATA_TF_PARAMS: Dict[str, Dict] = {}
 TWELVE_DATA_CREDIT_COST_PER_SYMBOL = 1
 TWELVE_DATA_DAILY_REQUEST_LIMIT = 760  # reserve 40 credits below Basic's 800/day
 TWELVE_DATA_MIN_REQUEST_INTERVAL = 12  # at most five requests/minute
@@ -842,7 +800,11 @@ def _reserve_twelve_data_request(
 
 
 async def _fetch_twelve_data_group(group: str) -> Optional["OHLCVData"]:
-    """Fetch a quota-limited, shared XAU/USD series for one interval group."""
+    """Legacy entry point retained only to fail safely for old callers."""
+    logger.warning("Legacy Twelve Data feed is disabled.")
+    return None
+
+    # No configured groups or provider requests remain below this guard.
     config = TWELVE_DATA_GROUPS.get(group)
     if not config:
         return None
@@ -866,7 +828,7 @@ async def _fetch_twelve_data_group(group: str) -> Optional["OHLCVData"]:
                 else None
             )
 
-        api_key = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
+        api_key = ""
         if not api_key:
             logger.warning("Twelve Data API key is unavailable; candle fetch skipped.")
             _set_twelve_data_health(

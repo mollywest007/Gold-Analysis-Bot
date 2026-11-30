@@ -147,8 +147,7 @@ Live analysis candles come from Yahoo Finance's GC=F series. The existing
 normalization uses the current Swissquote spot quote only when the futures-to-
 spot basis passes its validation; Swissquote remains the only executable quote
 and is used for open-trade checks. The analysis engine continues to require
-completed, fresh, validated candles and the same signal rules. Twelve Data and
-SiftingIO are not used by the active live market-data path.
+completed, fresh, validated candles and the same signal rules.
 
 Optional refinement data can add context only when validated; otherwise it is
 treated as missing. The Scalp/Intraday coordinator keeps separate alert

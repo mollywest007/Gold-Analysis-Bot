@@ -15,13 +15,13 @@ Yahoo Finance responses may include the currently forming bar. Diagnostics must 
 
 **How to apply:** Label forming bars explicitly in logs and keep the completed-candle filter authoritative for all signal calculations.
 
-For live XAU/USD, Yahoo Finance GC=F supplies analysis candles, normalized to Swissquote spot only when the existing basis validation passes. Swissquote remains the sole executable spot reference. Twelve Data and SiftingIO are not part of the active live market-data path. Do not use raw futures, synthetic, stale, or unverified candles for actionable live signals.
+For live XAU/USD, Yahoo Finance GC=F supplies analysis candles, normalized to Swissquote spot only when the existing basis validation passes. Swissquote remains the sole executable spot reference. Do not use raw futures, synthetic, stale, or unverified candles for actionable live signals.
 
-**Why:** The user explicitly requested restoring Yahoo Finance after SiftingIO's live minute/hour responses were about 15 hours stale.
+**Why:** A live candle provider previously returned minute/hour bars about 15 hours stale, so the user requested restoring Yahoo Finance.
 
-**How to apply:** Route live candles through Yahoo's existing fetcher and preserve Swissquote normalization, completed-bar filtering, freshness checks, and the existing spot/futures basis guard. Do not call Twelve Data or SiftingIO for live scans.
+**How to apply:** Route live candles through Yahoo's existing fetcher and preserve Swissquote normalization, completed-bar filtering, freshness checks, and the existing spot/futures basis guard.
 
-Keep the main scanner at five seconds. Yahoo requests should continue using the existing timeframe-aware cache; do not reintroduce Twelve Data or SiftingIO request guards into the active path.
+Keep the main scanner at five seconds. Yahoo requests should continue using the existing timeframe-aware cache.
 
 **Why:** Yahoo is the user-selected live candle provider, so provider-specific credit pacing from the replaced feeds should not affect scans.
 

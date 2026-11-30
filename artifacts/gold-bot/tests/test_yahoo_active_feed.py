@@ -93,16 +93,9 @@ class YahooActiveFeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Yahoo Finance", health["reason"])
 
     def test_only_swissquote_normalized_yahoo_candles_are_verified(self):
-        self.assertTrue(
-            market_data.is_verified_spot_candle_source(
-                "spot_normalized_futures"
-            )
-        )
-        self.assertFalse(
-            market_data.is_verified_spot_candle_source("twelve_data_spot")
-        )
-        self.assertFalse(
-            market_data.is_verified_spot_candle_source("siftingio_spot")
+        self.assertEqual(
+            market_data.VERIFIED_SPOT_CANDLE_SOURCES,
+            frozenset({"spot_normalized_futures"}),
         )
 
 
