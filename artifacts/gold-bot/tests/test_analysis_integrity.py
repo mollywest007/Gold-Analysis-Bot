@@ -870,24 +870,15 @@ class AnalysisIntegrityTests(unittest.TestCase):
             4480.0,
         )
 
-    def test_swissquote_is_authoritative_and_large_gap_marks_data_unusable(self):
+    def test_swissquote_is_authoritative_without_a_goldapi_gate(self):
         selected, reason = market_data._select_swissquote_spot(
             3658.0,
-            3661.0,
         )
         self.assertEqual(selected, 3658.0)
         self.assertEqual(reason, "")
 
         selected, reason = market_data._select_swissquote_spot(
-            3658.0,
-            3685.0,
-        )
-        self.assertEqual(selected, 3658.0)
-        self.assertIn("$27.00", reason)
-
-        selected, reason = market_data._select_swissquote_spot(
             None,
-            3685.0,
         )
         self.assertIsNone(selected)
         self.assertIn("Swissquote", reason)
@@ -1219,25 +1210,21 @@ class CachedPriceTests(unittest.IsolatedAsyncioTestCase):
             market_data,
             "_price_source_cache",
             "unavailable",
-        ), patch.object(
-            market_data,
-            "_spot_source_conflicted",
-            False,
         ):
             result = await market_data.get_gold_price(force_refresh=True)
             selected_source = market_data._price_source_cache
 
         self.assertEqual(result, 4178.2)
         self.assertEqual(selected_source, "spot")
-        goldapi.assert_awaited_once()
+        goldapi.assert_not_awaited()
         swissquote.assert_awaited_once()
 
-    async def test_inconsistent_sources_keep_swissquote_for_exits_but_not_entries(self):
+    async def test_swissquote_is_used_without_waiting_for_goldapi(self):
         with patch.object(
             market_data,
             "_fetch_goldapi",
             new=AsyncMock(return_value=3685.0),
-        ), patch.object(
+        ) as goldapi, patch.object(
             market_data,
             "_fetch_swissquote",
             new=AsyncMock(return_value=3658.0),
@@ -1257,19 +1244,14 @@ class CachedPriceTests(unittest.IsolatedAsyncioTestCase):
             market_data,
             "_price_source_cache",
             "spot",
-        ), patch.object(
-            market_data,
-            "_spot_source_conflicted",
-            False,
         ):
             result = await market_data.get_gold_price()
             selected_source = market_data._price_source_cache
-            source_conflicted = market_data.spot_source_conflicted()
             quote = market_data.get_cached_gold_quote(result)
 
         self.assertEqual(result, 3658.0)
         self.assertEqual(selected_source, "spot")
-        self.assertTrue(source_conflicted)
+        goldapi.assert_not_awaited()
         futures.assert_not_awaited()
         self.assertEqual(quote["symbol"], "XAU/USD")
         self.assertEqual(quote["source"], "spot")
@@ -1279,7 +1261,7 @@ class CachedPriceTests(unittest.IsolatedAsyncioTestCase):
             market_data,
             "_fetch_goldapi",
             new=AsyncMock(return_value=3685.0),
-        ), patch.object(
+        ) as goldapi, patch.object(
             market_data,
             "_fetch_swissquote",
             new=AsyncMock(return_value=None),
@@ -1299,16 +1281,13 @@ class CachedPriceTests(unittest.IsolatedAsyncioTestCase):
             market_data,
             "_price_source_cache",
             "spot",
-        ), patch.object(
-            market_data,
-            "_spot_source_conflicted",
-            True,
         ):
             result = await market_data.get_gold_price()
             selected_source = market_data._price_source_cache
 
         self.assertEqual(result, 0.0)
         self.assertEqual(selected_source, "unavailable")
+        goldapi.assert_not_awaited()
         futures.assert_not_awaited()
 
     async def test_cached_candles_receive_a_fresh_spot_snapshot(self):
