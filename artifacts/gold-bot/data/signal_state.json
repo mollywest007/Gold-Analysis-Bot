@@ -85,15 +85,11 @@
       "mode": "scalp",
       "timeframe": "M15",
       "active_signal": {},
-      "closed_signal": {
-        "M15": "SELL"
-      },
-      "last_fired": {
-        "M15": 1796061302.669939
-      },
+      "closed_signal": {},
+      "last_fired": {},
       "pending_signal": {},
       "sl_cooldown_until": {
-        "M15": 1796063102.6699424
+        "M15": 1796226987.3502977
       },
       "tp_cooldown_until": {},
       "tp_reanalysis_until": {},
@@ -104,11 +100,11 @@
       },
       "forming_alert_sent": {},
       "forming_alert_last_sent": {
-        "M15": 1796018382.2235734
+        "M15": 1796201995.9530265
       },
       "forming_alert_message_ids": {
         "M15": {
-          "7885575565": 797
+          "7885575565": 892
         }
       },
       "reminded_trade_ids": {
