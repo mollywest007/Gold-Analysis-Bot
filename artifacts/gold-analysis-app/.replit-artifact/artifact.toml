@@ -1,0 +1,29 @@
+kind = "web"
+previewPath = "/"
+title = "Gold Analysis Bot"
+description = "A minimal deployable wrapper for the XAU/USD Telegram bot. The Reserved VM runs the existing Python bot and exposes a readiness response at the root path."
+version = "1.0.0"
+id = "artifacts/gold-analysis-app"
+router = "path"
+
+[[services]]
+name = "web"
+paths = ["/"]
+localPort = 25349
+
+[services.development]
+run = "pnpm --filter @workspace/gold-analysis-app run dev"
+
+[services.production.run]
+args = ["bash", "-lc", "cd artifacts/gold-bot && uv run --with-requirements requirements.txt python main.py"]
+
+[services.production.run.env]
+PORT = "25349"
+GOLD_BOT_STATE_BACKEND = "postgres"
+
+[services.production.health.startup]
+path = "/"
+
+[services.env]
+PORT = "25349"
+BASE_PATH = "/"

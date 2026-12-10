@@ -14,6 +14,14 @@ The Reserved VM uses this same run command. When Replit supplies `PORT`, the bot
 also serves `GET /` with `200 OK` for deployment readiness; local console runs
 without `PORT` do not start an HTTP listener.
 
+## Publishing
+
+The deployable **Gold Analysis Bot** app is registered at
+`artifacts/gold-analysis-app`. Its production service launches the existing
+Python bot from `artifacts/gold-bot`; its artifact manifest, not the root
+`.replit` run command, controls that production command. Choose a Reserved VM
+Background Worker and keep only one Telegram polling process active.
+
 ## Secrets
 
 | Secret | Description |
