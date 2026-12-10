@@ -31,6 +31,7 @@ from src.user_preferences import (
 from src.utils.formatting import early_entry_card
 from src import trade_tracker
 from src.image_gen import generate_result_image
+from src.state_store import load_json, load_text, save_json, save_text, StateStoreError
 
 logger = logging.getLogger(__name__)
 _PROCESS_STARTED_AT = time.time()
@@ -403,12 +404,11 @@ def _state_record(state: AccountAlertState) -> dict:
 
 def _load_account_state(account_id: int) -> AccountAlertState:
     """Load only the state namespace owned by one Telegram account."""
+    payload = load_json(SIGNAL_STATE_PATH, {})
+    accounts = payload.get("accounts", {}) if isinstance(payload, dict) else {}
     try:
-        with open(SIGNAL_STATE_PATH) as f:
-            payload = json.load(f)
-        accounts = payload.get("accounts", {}) if isinstance(payload, dict) else {}
         return _state_from_record(accounts.get(str(int(account_id)), {}))
-    except (FileNotFoundError, json.JSONDecodeError, TypeError, ValueError):
+    except (TypeError, ValueError):
         return AccountAlertState()
 
 
@@ -441,13 +441,8 @@ def _clear_orphaned_pending_claims(
 
 def _save_account_state(account_id: int, state: AccountAlertState) -> None:
     """Persist one account namespace while preserving other accounts."""
-    os.makedirs(os.path.dirname(SIGNAL_STATE_PATH), exist_ok=True)
     try:
-        try:
-            with open(SIGNAL_STATE_PATH) as f:
-                payload = json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError):
-            payload = {}
+        payload = load_json(SIGNAL_STATE_PATH, {})
         if not isinstance(payload, dict):
             payload = {}
         accounts = payload.get("accounts")
@@ -459,8 +454,10 @@ def _save_account_state(account_id: int, state: AccountAlertState) -> None:
         # user's state after an upgrade.
         for key in ("mode", "timeframe", "active_signal", "last_fired"):
             payload.pop(key, None)
-        with open(SIGNAL_STATE_PATH, "w") as f:
-            json.dump(payload, f, indent=2)
+        save_json(SIGNAL_STATE_PATH, payload)
+    except StateStoreError:
+        logger.exception("Durable alert state save failed for account %s.", account_id)
+        raise
     except Exception as e:
         logger.warning("Could not save alert state for account %s: %s", account_id, e)
 
@@ -471,34 +468,22 @@ def _is_authorized(chat_id: int) -> bool:
 
 
 def _load() -> Set[int]:
-    try:
-        with open(DATA_PATH, "r") as f:
-            return set(json.load(f).get("subscribers", []))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return set()
+    payload = load_json(DATA_PATH, {})
+    return set(payload.get("subscribers", [])) if isinstance(payload, dict) else set()
 
 
 def _load_market_health_state() -> dict:
-    try:
-        with open(MARKET_HEALTH_STATE_PATH, "r", encoding="utf-8") as state_file:
-            state = json.load(state_file)
-        return state if isinstance(state, dict) else {"chats": {}}
-    except (OSError, json.JSONDecodeError):
-        return {"chats": {}}
+    state = load_json(MARKET_HEALTH_STATE_PATH, {"chats": {}})
+    return state if isinstance(state, dict) else {"chats": {}}
 
 
 def _save_market_health_state(state: dict) -> None:
-    temporary_path = f"{MARKET_HEALTH_STATE_PATH}.tmp"
     try:
-        os.makedirs(os.path.dirname(MARKET_HEALTH_STATE_PATH), exist_ok=True)
-        with open(temporary_path, "w", encoding="utf-8") as state_file:
-            json.dump(state, state_file)
-        os.replace(temporary_path, MARKET_HEALTH_STATE_PATH)
+        save_json(MARKET_HEALTH_STATE_PATH, state)
+    except StateStoreError:
+        logger.exception("Durable market-data alert state save failed.")
+        raise
     except OSError as error:
-        try:
-            os.remove(temporary_path)
-        except OSError:
-            pass
         logger.warning(
             "Could not save market-data alert state (%s).", type(error).__name__
         )
@@ -615,25 +600,20 @@ async def _notify_spot_quote_health(
 
 def _load_disabled() -> Set[int]:
     """Load chats that explicitly opted out of automatic alerts."""
-    try:
-        with open(DATA_PATH, "r") as f:
-            return set(json.load(f).get("disabled", []))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return set()
+    payload = load_json(DATA_PATH, {})
+    return set(payload.get("disabled", [])) if isinstance(payload, dict) else set()
 
 
 def _save(subs: Set[int], disabled: Optional[Set[int]] = None) -> None:
-    os.makedirs(os.path.dirname(DATA_PATH), exist_ok=True)
     if disabled is None:
         disabled = _load_disabled()
-    with open(DATA_PATH, "w") as f:
-        json.dump(
-            {
-                "subscribers": sorted(subs),
-                "disabled": sorted(disabled),
-            },
-            f,
-        )
+    save_json(
+        DATA_PATH,
+        {
+            "subscribers": sorted(subs),
+            "disabled": sorted(disabled),
+        },
+    )
 
 
 def _remove_dead_subscribers(dead: Set[int]) -> None:
@@ -687,17 +667,15 @@ def _load_signal_state() -> None:
     """Load persisted signal state from disk — survives bot restarts."""
     global _active_signal, _tf_last_fired, _signal_state_mode, _signal_state_timeframe
     try:
-        with open(SIGNAL_STATE_PATH) as f:
-            s = json.load(f)
-            _active_signal = s.get("active_signal", {})
-            _tf_last_fired = s.get("last_fired", {})
-            _signal_state_mode = s.get("mode", "")
-            _signal_state_timeframe = s.get("timeframe", "")
-            logger.info(f"Signal state loaded: {_active_signal}")
-    except FileNotFoundError:
-        pass  # Normal on first run
-    except json.JSONDecodeError as e:
-        logger.warning(f"Signal state file corrupted ({e}) — starting fresh.")
+        s = load_json(SIGNAL_STATE_PATH, {})
+        _active_signal = s.get("active_signal", {})
+        _tf_last_fired = s.get("last_fired", {})
+        _signal_state_mode = s.get("mode", "")
+        _signal_state_timeframe = s.get("timeframe", "")
+        logger.info("Signal state loaded.")
+    except StateStoreError:
+        logger.exception("Could not load durable signal state.")
+        raise
 
 
 def _save_signal_state(
@@ -2501,19 +2479,20 @@ _STARTUP_COOLDOWN = 2 * 60 * 60  # 2 hours — suppresses spam on frequent resta
 def _startup_cooldown_ok() -> bool:
     """Return True only if at least 2 hours have passed since the last send."""
     try:
-        with open(_STARTUP_STAMP) as f:
-            last = float(f.read().strip())
+        last = float(load_text(_STARTUP_STAMP, "").strip())
         if time.time() - last < _STARTUP_COOLDOWN:
             return False
-    except (FileNotFoundError, ValueError):
+    except ValueError:
         pass
     return True
 
 
 def _mark_startup_sent() -> None:
     try:
-        with open(_STARTUP_STAMP, "w") as f:
-            f.write(str(time.time()))
+        save_text(_STARTUP_STAMP, str(time.time()))
+    except StateStoreError:
+        logger.exception("Could not persist startup notification state.")
+        raise
     except Exception as e:
         logger.warning(f"Could not write startup stamp: {e}")
 

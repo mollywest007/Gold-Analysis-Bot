@@ -13,6 +13,7 @@ import json
 import logging
 import os
 from typing import Any
+from src.state_store import load_json, save_json
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +24,8 @@ _STATE_LOCK = asyncio.Lock()
 
 
 def _load() -> dict[str, dict[str, list[int]]]:
+    payload = load_json(STATE_PATH, {})
     try:
-        with open(STATE_PATH) as file:
-            payload = json.load(file)
         chats = payload.get("chats", {}) if isinstance(payload, dict) else {}
         if not isinstance(chats, dict):
             return {}
@@ -43,16 +43,12 @@ def _load() -> dict[str, dict[str, list[int]]]:
                     if str(message_id).lstrip("-").isdigit()
                 ]
         return result
-    except (FileNotFoundError, json.JSONDecodeError, TypeError, ValueError):
+    except (TypeError, ValueError):
         return {}
 
 
 def _save(chats: dict[str, dict[str, list[int]]]) -> None:
-    os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
-    temporary_path = f"{STATE_PATH}.tmp"
-    with open(temporary_path, "w") as file:
-        json.dump({"chats": chats}, file, indent=2)
-    os.replace(temporary_path, STATE_PATH)
+    save_json(STATE_PATH, {"chats": chats})
 
 
 def _message_id(message: Any) -> int | None:

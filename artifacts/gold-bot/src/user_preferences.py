@@ -11,6 +11,7 @@ from typing import Dict
 from src.analysis.modes import DEFAULT_MODE, MODES, ModeConfig
 from src.mode_manager import get_mode as get_legacy_mode
 from src.mode_manager import get_timeframe as get_legacy_timeframe
+from src.state_store import load_json, save_json
 
 logger = logging.getLogger(__name__)
 
@@ -28,18 +29,13 @@ PREFERENCES_PATH = os.path.join(
 
 
 def _load() -> Dict[str, Dict[str, str]]:
-    try:
-        with open(PREFERENCES_PATH) as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+    data = load_json(PREFERENCES_PATH, {})
+    return data if isinstance(data, dict) else {}
 
 
 def _save(data: Dict[str, Dict[str, str]]) -> None:
     os.makedirs(os.path.dirname(PREFERENCES_PATH), exist_ok=True)
-    with open(PREFERENCES_PATH, "w") as f:
-        json.dump(data, f, indent=2)
+    save_json(PREFERENCES_PATH, data)
 
 
 def _key(chat_id: int) -> str:

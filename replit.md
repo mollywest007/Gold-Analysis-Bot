@@ -28,6 +28,9 @@ To find your `ALLOWED_USER_ID`: send `/start` to the bot and check the workflow 
 - `python-telegram-bot` 20.7 (long polling + job queue)
 - Google Gemini API for AI-powered analysis
 - APScheduler for periodic jobs (alerts every 15s, cache refresh every 60s, market summary every 4h)
+- Bot state is stored in the managed PostgreSQL database when the workflow or
+  deployment sets `GOLD_BOT_STATE_BACKEND=postgres`. Existing JSON state is
+  imported only into empty database keys and remains as a local recovery mirror.
 
 ## Entry strategy
 

@@ -11,6 +11,7 @@ import os
 from typing import Optional
 
 from src.analysis.modes import MODES, ModeConfig, DEFAULT_MODE
+from src.state_store import load_json, save_json
 
 logger = logging.getLogger(__name__)
 
@@ -18,12 +19,8 @@ _MODE_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "mode.json")
 
 
 def _load_state() -> dict:
-    try:
-        with open(_MODE_PATH) as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+    data = load_json(_MODE_PATH, {})
+    return data if isinstance(data, dict) else {}
 
 
 def _load() -> str:
@@ -37,9 +34,12 @@ def _save(mode: str, timeframe: Optional[str] = None) -> None:
         data = {"mode": mode}
         if timeframe:
             data["timeframe"] = timeframe
-        with open(_MODE_PATH, "w") as f:
-            json.dump(data, f)
+        save_json(_MODE_PATH, data)
     except Exception as e:
+        from src.state_store import StateStoreError
+
+        if isinstance(e, StateStoreError):
+            raise
         logger.warning(f"Could not save mode: {e}")
 
 

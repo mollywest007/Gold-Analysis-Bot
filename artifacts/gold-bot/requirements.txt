@@ -8,3 +8,4 @@ numpy
 pandas
 matplotlib
 mplfinance
+psycopg[binary]>=3.2,<4

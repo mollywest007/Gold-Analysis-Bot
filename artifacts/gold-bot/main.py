@@ -16,6 +16,7 @@ from src.config import (
 )
 from src.key_health import validate_keys_on_startup, periodic_key_health_check
 from src.instance_lock import acquire_instance_lock
+from src.state_store import bootstrap_legacy_files, verify_database_ready
 from src.handlers import (
     register_command_handlers,
     register_callback_handlers,
@@ -198,6 +199,16 @@ def main() -> None:
             "lock; refusing to start a duplicate."
         )
         return
+
+    # Published runs use managed PostgreSQL for durable state. Validate the
+    # schema and import existing JSON records before Telegram polling begins.
+    verify_database_ready()
+    imported_state_count = bootstrap_legacy_files()
+    if imported_state_count:
+        logger.info(
+            "Imported %s legacy bot state documents into PostgreSQL.",
+            imported_state_count,
+        )
 
     # ── Key validation ─────────────────────────────────────────────────────────
     # Runs BEFORE the bot starts polling. Exits immediately if the Telegram

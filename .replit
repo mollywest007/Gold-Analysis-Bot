@@ -1,9 +1,9 @@
-modules = ["python-3.11", "nodejs-20", "web"]
+modules = ["python-3.11", "nodejs-20", "web", "postgresql-16"]
 
 [deployment]
 router = "application"
 deploymentTarget = "vm"
-run = "cd artifacts/gold-bot && uv run --with-requirements requirements.txt python main.py"
+run = "cd artifacts/gold-bot && GOLD_BOT_STATE_BACKEND=postgres uv run --with-requirements requirements.txt python main.py"
 
 [deployment.postBuild]
 args = ["pnpm", "store", "prune"]
@@ -30,7 +30,7 @@ outputType = "console"
 
 [[workflows.workflow.tasks]]
 task = "shell.exec"
-args = "cd artifacts/gold-bot && uv run --with-requirements requirements.txt python main.py"
+args = "cd artifacts/gold-bot && GOLD_BOT_STATE_BACKEND=postgres uv run --with-requirements requirements.txt python main.py"
 
 [agent]
 stack = "PNPM_WORKSPACE"

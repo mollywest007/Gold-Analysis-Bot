@@ -13,6 +13,7 @@ from typing import List, Dict, Any, Set
 from uuid import uuid4
 
 from src.analysis.risk_policy import RISK_POLICY
+from src.state_store import load_json, save_json
 
 logger = logging.getLogger(__name__)
 
@@ -131,20 +132,14 @@ def _mark_terminal(
 
 def _load() -> List[Dict[str, Any]]:
     with _STORE_LOCK:
-        try:
-            with open(TRADES_PATH, "r") as f:
-                data = json.load(f)
-            trades = data.get("trades", []) if isinstance(data, dict) else []
-            return trades if isinstance(trades, list) else []
-        except (FileNotFoundError, json.JSONDecodeError):
-            return []
+        data = load_json(TRADES_PATH, {})
+        trades = data.get("trades", []) if isinstance(data, dict) else []
+        return trades if isinstance(trades, list) else []
 
 
 def _save(trades: List[Dict[str, Any]]) -> None:
     with _STORE_LOCK:
-        os.makedirs(os.path.dirname(TRADES_PATH), exist_ok=True)
-        with open(TRADES_PATH, "w") as f:
-            json.dump({"trades": trades}, f, indent=2)
+        save_json(TRADES_PATH, {"trades": trades})
 
 
 def open_trade(
