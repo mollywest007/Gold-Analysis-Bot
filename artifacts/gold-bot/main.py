@@ -16,6 +16,7 @@ from src.config import (
 )
 from src.key_health import validate_keys_on_startup, periodic_key_health_check
 from src.instance_lock import acquire_instance_lock
+from src.readiness import start_readiness_server
 from src.state_store import bootstrap_legacy_files, verify_database_ready
 from src.handlers import (
     register_command_handlers,
@@ -209,6 +210,10 @@ def main() -> None:
             "Imported %s legacy bot state documents into PostgreSQL.",
             imported_state_count,
         )
+
+    # Reserved VM deployments provide PORT and require an HTTP response for
+    # readiness. Local console workflows do not set PORT and remain unchanged.
+    readiness_server = start_readiness_server()
 
     # ── Key validation ─────────────────────────────────────────────────────────
     # Runs BEFORE the bot starts polling. Exits immediately if the Telegram

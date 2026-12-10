@@ -6,10 +6,13 @@ A Telegram bot for XAU/USD (gold) trading analysis. It monitors market condition
 
 The bot runs via the **Gold Analysis Bot** workflow:
 ```
-cd artifacts/gold-bot && uv run --with-requirements requirements.txt python main.py
+cd artifacts/gold-bot && GOLD_BOT_STATE_BACKEND=postgres uv run --with-requirements requirements.txt python main.py
 ```
 
 Only one instance can run at a time (Telegram long-polling limitation).
+The Reserved VM uses this same run command. When Replit supplies `PORT`, the bot
+also serves `GET /` with `200 OK` for deployment readiness; local console runs
+without `PORT` do not start an HTTP listener.
 
 ## Secrets
 
