@@ -12,7 +12,7 @@ paths = ["/"]
 localPort = 25349
 
 [services.development]
-run = "pnpm --filter @workspace/gold-analysis-app run dev"
+run = "python3 preview_server.py"
 
 [services.production.run]
 args = ["bash", "-lc", "cd artifacts/gold-bot && uv run --with-requirements requirements.txt python main.py"]

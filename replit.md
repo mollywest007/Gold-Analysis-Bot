@@ -21,6 +21,9 @@ The deployable **Gold Analysis Bot** app is registered at
 Python bot from `artifacts/gold-bot`; its artifact manifest, not the root
 `.replit` run command, controls that production command. Choose a Reserved VM
 Background Worker and keep only one Telegram polling process active.
+The wrapper preview is a static page served by Python's standard library and
+has no Node package dependencies. Do not make its development workflow launch
+the Telegram polling bot.
 
 ## Secrets
 
